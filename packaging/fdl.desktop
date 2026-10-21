@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=fdl
+GenericName=Download Manager
+Comment=Segmented download manager
+Exec=fdl-gui %U
+Icon=folder-download
+Terminal=false
+Categories=Network;FileTransfer;
+StartupNotify=false
+NoDisplay=false

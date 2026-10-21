@@ -1,0 +1,11 @@
+build/
+build-*/
+graphify-out/cache/
+*.part
+*.fdl.json
+.cache
+FlameGraph
+graphify-out
+.clang*
+*.json
+

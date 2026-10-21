@@ -1,0 +1,7 @@
+{
+  "name": "com.fdl.host",
+  "description": "fdl download manager",
+  "path": "@HOST_PATH@",
+  "type": "stdio",
+  "allowed_extensions": ["fdl@fdl.local"]
+}

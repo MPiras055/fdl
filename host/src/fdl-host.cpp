@@ -1,0 +1,98 @@
+// Native-messaging host: the browser extension talks to us over stdin/stdout
+// (4-byte native-endian length + UTF-8 JSON); we forward requests to fdl-gui over
+// its QLocalSocket, starting the GUI first if it isn't running.
+#include <QCoreApplication>
+#include <QDir>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalSocket>
+#include <QProcess>
+#include <QThread>
+
+#include <cstdint>
+#include <cstdio>
+
+#include "fdl/gui/app/Ipc.hpp"
+#include "fdl/host/platform/Stdio.hpp"
+
+namespace {
+
+constexpr std::uint32_t kMaxMessage = 1024 * 1024;  // browsers cap host-bound messages at 4 GiB; we don't need that
+
+bool readMessage(QByteArray& out) {
+    std::uint32_t len = 0;
+    if (std::fread(&len, sizeof len, 1, stdin) != 1) return false;
+    if (len > kMaxMessage) return false;
+    out.resize(qsizetype(len));
+    return len == 0 || std::fread(out.data(), 1, len, stdin) == len;
+}
+
+void writeMessage(const QJsonObject& o) {
+    QByteArray data = QJsonDocument(o).toJson(QJsonDocument::Compact);
+    auto len = static_cast<std::uint32_t>(data.size());
+    std::fwrite(&len, sizeof len, 1, stdout);
+    std::fwrite(data.constData(), 1, data.size(), stdout);
+    std::fflush(stdout);
+}
+
+QString guiPath() {
+    QString exe = QStringLiteral("fdl-gui" FDL_EXE_SUFFIX);  // ".exe" on Windows (set by CMake)
+    QString local = QDir(QCoreApplication::applicationDirPath()).filePath(exe);
+    return QFile::exists(local) ? local : exe;  // fall back to PATH
+}
+
+// `start`: launch fdl-gui if it isn't running (not for prefetches: merely opening a video
+// page shouldn't start the app).
+bool connectToGui(QLocalSocket& sock, bool start = true) {
+    sock.connectToServer(fdl::ipcServerName());
+    if (sock.waitForConnected(500)) return true;
+    if (!start) return false;
+    if (!QProcess::startDetached(guiPath(), {QStringLiteral("--tray")})) return false;
+    for (int i = 0; i < 40; ++i) {  // up to ~10 s for the GUI to come up
+        QThread::msleep(250);
+        sock.connectToServer(fdl::ipcServerName());
+        if (sock.waitForConnected(250)) return true;
+    }
+    return false;
+}
+
+QJsonObject forward(const QJsonObject& msg, bool startGui = true) {
+    QLocalSocket sock;
+    if (!connectToGui(sock, startGui)) return {{"ok", false}, {"error", "cannot start or reach fdl-gui"}};
+    sock.write(QJsonDocument(msg).toJson(QJsonDocument::Compact) + '\n');
+    if (!sock.waitForBytesWritten(2000)) return {{"ok", false}, {"error", "write to fdl-gui failed"}};
+    // Format lookups run yt-dlp, which can take a while on slow sites.
+    int timeout = msg.value(QStringLiteral("type")).toString() == QStringLiteral("formats") ? 120000 : 5000;
+    while (!sock.canReadLine())  // replies can span several reads
+        if (!sock.waitForReadyRead(timeout)) return {{"ok", false}, {"error", "no reply from fdl-gui"}};
+    auto reply = QJsonDocument::fromJson(sock.readLine());
+    return reply.isObject() ? reply.object() : QJsonObject{{"ok", true}};
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    fdl::platform::setBinaryStdio();
+    QCoreApplication app(argc, argv);  // argv: Chrome passes the origin, Firefox the manifest path + id
+    QByteArray raw;
+    while (readMessage(raw)) {
+        QJsonParseError err{};
+        auto doc = QJsonDocument::fromJson(raw, &err);
+        if (!doc.isObject()) {
+            writeMessage({{"ok", false}, {"error", err.errorString()}});
+            continue;
+        }
+        QJsonObject msg = doc.object();
+        auto type = msg.value(QStringLiteral("type")).toString();
+        if (type == QStringLiteral("ping")) {
+            writeMessage({{"ok", true}, {"version", "0.1.0"}});
+        } else if (type == QStringLiteral("add") || type == QStringLiteral("show") || type == QStringLiteral("formats")) {
+            writeMessage(forward(msg));
+        } else if (type == QStringLiteral("prefetch")) {
+            writeMessage(forward(msg, false));
+        } else {
+            writeMessage({{"ok", false}, {"error", "unknown message type"}});
+        }
+    }
+    return 0;
+}
