@@ -1,5 +1,7 @@
 #include "fdl/net/Hls.hpp"
 
+#include <climits>
+
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -275,18 +277,21 @@ std::optional<HlsPlaylist> parseHlsPlaylist(const std::string& text, const std::
 
 bool aes128Decrypt(std::string& data, const std::string& key, const std::array<std::uint8_t, 16>& iv) {
     if (key.size() != 16) return false;
+    // In place (input and output are the same buffer, which OpenSSL allows for CBC): no second
+    // copy of the fragment. EVP_DecryptUpdate holds the last block back for the padding check.
+    if (data.size() > static_cast<std::size_t>(INT_MAX)) return false;
     EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
-    std::string out(data.size() + 16, '\0');
+    unsigned char last[32];
     int n1 = 0, n2 = 0;
-    auto* o = reinterpret_cast<unsigned char*>(out.data());
+    auto* buf = reinterpret_cast<unsigned char*>(data.data());
     bool ok = ctx &&
               EVP_DecryptInit_ex(ctx, EVP_aes_128_cbc(), nullptr, reinterpret_cast<const unsigned char*>(key.data()), iv.data()) == 1 &&
-              EVP_DecryptUpdate(ctx, o, &n1, reinterpret_cast<const unsigned char*>(data.data()), static_cast<int>(data.size())) == 1 &&
-              EVP_DecryptFinal_ex(ctx, o + n1, &n2) == 1;
+              EVP_DecryptUpdate(ctx, buf, &n1, buf, static_cast<int>(data.size())) == 1 &&
+              EVP_DecryptFinal_ex(ctx, last, &n2) == 1;
     EVP_CIPHER_CTX_free(ctx);
     if (!ok) return false;
-    out.resize(static_cast<std::size_t>(n1) + static_cast<std::size_t>(n2));
-    data.swap(out);
+    data.resize(static_cast<std::size_t>(n1));
+    data.append(reinterpret_cast<const char*>(last), static_cast<std::size_t>(n2));
     return true;
 }
 

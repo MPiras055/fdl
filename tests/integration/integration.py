@@ -190,16 +190,16 @@ class FdlTests(unittest.TestCase):
 
     def test_adaptive_ramps_up_on_per_connection_limit(self):
         # Each connection is capped at 1 MiB/s, so every extra one helps: the controller
-        # should leave slow start at the 8-connection maximum.
+        # should start at 8 and leave slow start at the 16-connection maximum.
         s = self.server("--rate", str(1024 * 1024))
         out = os.path.join(self.out, "big.bin")
-        p = subprocess.run([CLI, "-n", "8", "-o", out, s.url("big.bin")],
+        p = subprocess.run([CLI, "-n", "16", "-o", out, s.url("big.bin")],
                            capture_output=True, text=True, timeout=120)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(sha256(out), self.big_sha)
         targets = [int(m) for m in __import__("re").findall(r"conns \d+/(\d+)", p.stderr)]
-        self.assertTrue(targets and targets[0] <= 4, targets[:5])
-        self.assertEqual(max(targets), 8, targets)
+        self.assertTrue(targets and targets[0] <= 8, targets[:5])
+        self.assertEqual(max(targets), 16, targets)
 
     def test_chunked_requests(self):
         s = self.server()

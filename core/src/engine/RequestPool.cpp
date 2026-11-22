@@ -19,6 +19,10 @@ std::string Request::errorText(CURLcode rc) const { return error[0] ? error : cu
 RequestPool::RequestPool(Limiter& limiter) : limiter_(limiter), multi_(curl_multi_init()) {
     ensureCurlInit();
     curl_multi_setopt(multi_, CURLMOPT_MAX_HOST_CONNECTIONS, 0L);  // fdl decides how many
+    // Without this, libcurl runs every request to one host as a stream of a single HTTP/2
+    // connection: "8 connections" would then share one TCP connection (and one per-connection
+    // throttle of the server), and parallel fragments/segments would gain almost nothing.
+    curl_multi_setopt(multi_, CURLMOPT_PIPELINING, CURLPIPE_NOTHING);
 }
 
 RequestPool::~RequestPool() {

@@ -36,11 +36,13 @@ using Clock = std::chrono::steady_clock;
 namespace fdl {
 
 namespace {
+constexpr auto kTickInterval = std::chrono::milliseconds(25);
 constexpr auto kEventInterval = std::chrono::milliseconds(250);
 constexpr auto kFlushInterval = std::chrono::seconds(1);
 constexpr auto kControlInterval = std::chrono::seconds(2);
 constexpr int kProbeThreads = 4;
 constexpr int kPostThreads = 2;
+constexpr int kLookupThreads = 4;  // yt-dlp runs: seconds each, must not delay HLS playlist loads
 }  // namespace
 
 class EngineCore {
@@ -61,7 +63,8 @@ public:
     TaskEvents events{*this};
     WorkerPool probes{"fdl-probe", kProbeThreads};
     WorkerPool post{"fdl-post", kPostThreads};
-    MediaLookups lookups{probes};
+    WorkerPool lookupPool{"fdl-lookup", kLookupThreads, 32};
+    MediaLookups lookups{lookupPool};
     Reporter reporter;
     TransferContext ctx{requests, *io, settings, probes, events};
     PostContext postCtx{post, events, settings};
@@ -85,6 +88,7 @@ public:
     }
 
     void run() {
+        Clock::time_point lastTick{};
         while (!stop) {
             std::deque<std::function<void()>> cmds;
             {
@@ -98,11 +102,25 @@ public:
             requests.perform();  // the network: onData callbacks happen in here
             requests.drainFinished([](Request* r, CURLcode rc) { r->task->visit([&](auto& t) { t.onDone(*r, rc); }); });
 
+            // Housekeeping (speed meters, connection control, events) needs no more than ~40 Hz;
+            // under load poll() returns for every packet, and doing it each time costs CPU
+            // for nothing. Commands and finished requests refill slots themselves (fill()).
             auto now = Clock::now();
-            for (auto& [id, t] : tasks) tick(*t, now);
-            startQueued();
+            bool tickSkipped = false;
+            if (!cmds.empty() || now - lastTick >= kTickInterval) {
+                lastTick = now;
+                for (auto& [id, t] : tasks) tick(*t, now);
+                startQueued();
+            } else {
+                tickSkipped = true;
+            }
 
-            requests.poll(limiter.waitMs(requests.anyWaitingForTokens()));
+            int wait = limiter.waitMs(requests.anyWaitingForTokens());
+            if (tickSkipped) {  // wake when the skipped tick is due, not a whole poll timeout later
+                auto due = std::chrono::duration_cast<std::chrono::milliseconds>(lastTick + kTickInterval - Clock::now()).count();
+                wait = std::min<int>(wait, static_cast<int>(std::max<long long>(due, 1)));
+            }
+            requests.poll(wait);
         }
         for (auto& [id, t] : tasks) {
             bool wasActive = t->state == State::Downloading;
@@ -118,6 +136,7 @@ public:
         requests.wakeup();
         network.join();
         probes.stop();  // running probes and lookups are cancelled; their results are dropped
+        lookupPool.stop();
         post.stop();
         io.reset();     // writes everything still queued (data, then the final sidecars)
     }

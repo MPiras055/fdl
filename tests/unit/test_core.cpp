@@ -264,6 +264,16 @@ TEST_CASE("ConnectionController: slow start, plateau, push-back") {
     CHECK(c.wmax() == Approx(16));
 }
 
+TEST_CASE("ConnectionController without plateau back-off: flat throughput keeps the maximum") {
+    ConnectionController c(8, 8, false);
+    for (double t = 2; t < 40; t += 2) c.update(1000, 0, c.target(), t);
+    CHECK(c.target() == 8);
+    c.update(1000, 1, 8, 42);  // push-back still shrinks it ...
+    CHECK(c.target() < 8);
+    for (double t = 44; t < 70; t += 2) c.update(1000, 0, c.target(), t);
+    CHECK(c.target() == 8);  // ... and it regrows
+}
+
 TEST_CASE("ConnectionController with initial == max is fixed") {
     ConnectionController c(8, 8);
     for (double t = 2; t < 20; t += 2) c.update(100, 0, 8, t);
@@ -880,7 +890,48 @@ TEST_CASE("MediaLookups: prefetch, cache, fresh lookups, shared runs") {
     MediaLookups missing(pool, dir / "not-there");
     missing.lookup("https://page/2", {}, false, done);
     REQUIRE(waitFor(5));
-    CHECK(titles.back() == "error: cannot start yt-dlp");
+    CHECK(titles.back().starts_with("error: cannot start yt-dlp"));
     pool.stop();
     fs::remove_all(dir);
+}
+
+
+#include "fdl/model/Habits.hpp"
+
+TEST_CASE("Habits: ask first, then repeat what the user chose") {
+    Habits h;
+    auto keys = std::vector<std::string>{Habits::siteKey("https://www.example.com/watch?v=1")};
+    CHECK(keys[0] == "site:example.com");
+    CHECK(!h.judge(keys).known);
+
+    Choice c;
+    c.format = "v720-mp4";
+    c.dir = "/media/videos";
+    c.at = 1;
+    h.record(keys[0], c);
+    auto v = h.judge(keys);
+    CHECK(v.known);
+    CHECK(v.confident);
+    CHECK(v.choice.dir == "/media/videos");
+
+    c.format = "best";  // changed their mind: two different choices in a row
+    c.at = 2;
+    h.record(keys[0], c);
+    CHECK(!h.judge(keys).confident);
+    CHECK(h.judge(keys).choice.format == "best");  // still a preselection
+    for (int k = 0; k < 3; ++k) h.record(keys[0], c);
+    CHECK(h.judge(keys).confident);
+
+    c.renamed = true;  // a typed name can't be repeated
+    h.record(keys[0], c);
+    CHECK(!h.judge(keys).confident);
+
+    // Survives the round trip through JSON; the host-specific key wins over the fallback.
+    auto again = Habits::fromJson(h.toJson());
+    CHECK(again.judge(keys).known);
+    CHECK(Habits::fileKey("https://dl.example.com/a/b/file.ZIP?x=1") == "file:dl.example.com|zip");
+    Choice d;
+    d.dir = "/other";
+    again.record("file:dl.example.com|zip", d);
+    CHECK(again.judge({"file:dl.example.com|zip", keys[0]}).choice.dir == "/other");
 }

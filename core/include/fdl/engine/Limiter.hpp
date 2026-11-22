@@ -19,7 +19,7 @@ public:
     }
     void refill(Clock::time_point now);
     // How long the engine may sleep while requests wait for tokens: until a useful amount
-    // (5 ms of the rate, at least 64 KiB) is there - waking for less just pauses them again.
+    // (20 ms of the rate, at least 64 KiB) is there - waking for less just pauses them again.
     // Nothing waiting: socket activity wakes it anyway, so the normal 100 ms tick.
     int waitMs(bool anyWaiting) const;
 

@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
             writeMessage({{"ok", true}, {"version", "0.1.0"}});
         } else if (type == QStringLiteral("add") || type == QStringLiteral("show") || type == QStringLiteral("formats")) {
             writeMessage(forward(msg));
-        } else if (type == QStringLiteral("prefetch")) {
+        } else if (type == QStringLiteral("prefetch") || type == QStringLiteral("smart")) {  // never start the app for these
             writeMessage(forward(msg, false));
         } else {
             writeMessage({{"ok", false}, {"error", "unknown message type"}});

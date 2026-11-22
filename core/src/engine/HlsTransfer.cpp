@@ -66,7 +66,7 @@ void HlsTransfer::prepare(HlsStream stream) {
     const auto& entries = stream_.playlist.entries;
     const std::size_t n = entries.size();
     size_.assign(n, -1);
-    appended_ = 0;
+    appended_ = cursor_ = 0;
     appendedBytes_ = parkedBytes_ = 0;
     mediaDuration_ = stream_.playlist.duration();  // once: it sums all entries
     totalWeight_ = mediaDuration_ > 0 ? mediaDuration_ : static_cast<double>(n);
@@ -128,8 +128,16 @@ void HlsTransfer::fill() {
     auto now = Clock::now();
     int active = activeRequests();
     int limit = task_.allowedConnections();
-    for (std::size_t k = appended_; k < size_.size() && active < limit; ++k) {
-        if (reqs_[k] || size_[k] >= 0 || now < retryAt_[k]) continue;
+    // cursor_ skips what is done or in flight, so a long playlist isn't rescanned on every tick.
+    cursor_ = std::max(cursor_, appended_);
+    bool contiguous = true;
+    for (std::size_t k = cursor_; k < size_.size() && active < limit; ++k) {
+        if (reqs_[k] || size_[k] >= 0) {
+            if (contiguous) cursor_ = k + 1;
+            continue;
+        }
+        contiguous = false;
+        if (now < retryAt_[k]) continue;
         const HlsEntry& e = stream_.playlist.entries[k];
         Request* r = pool().create(task_, k, e.url, ctx_.settings.userAgent, ctx_.settings.proxy);
         if (e.length >= 0) pool().setRange(*r, e.offset, e.offset + e.length - 1);
@@ -152,6 +160,11 @@ std::size_t HlsTransfer::onData(Request& r, const char* data, std::size_t len) {
             r.rangeRejected = true;
             return 0;
         }
+    }
+    if (r.body.empty()) {  // size the buffer once: growing a 4 MiB fragment by doubling copies it ~3 times
+        curl_off_t total = -1;
+        curl_easy_getinfo(r.handle, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &total);
+        if (total > 0 && total <= (64 << 20)) r.body.reserve(static_cast<std::size_t>(total));
     }
     r.body.append(data, len);
     return len;
@@ -187,6 +200,7 @@ void HlsTransfer::onDone(Request& r, CURLcode rc) {
     if (++retries_[k] > retryLimit(httpCode))
         return ctx_.events.failed(task_, "fragment " + std::to_string(k + 1) + ": " + err);
     retryAt_[k] = Clock::now() + retryDelay(retries_[k]);
+    cursor_ = std::min(cursor_, k);
 }
 
 void HlsTransfer::markFetched(std::size_t k, std::int64_t bytes) {
@@ -238,6 +252,7 @@ void HlsTransfer::clearRetries() {
 void HlsTransfer::stop() {
     for (Request* r : active_) {
         reqs_[r->slot] = nullptr;
+        cursor_ = std::min(cursor_, r->slot);
         pool().release(r);
     }
     active_.clear();

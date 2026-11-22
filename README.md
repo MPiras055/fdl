@@ -122,6 +122,14 @@ the player fetches and the Referer it sent, and offers that stream first (fallin
 page); your cookies for those sites go to yt-dlp as a temporary 0600 cookies.txt that is
 deleted when yt-dlp exits. DRM-protected players (Encrypted Media Extensions: Netflix,
 Disney+, …) are detected and refused — fdl does not circumvent DRM.
-Where to pick a format: the in-page "Download with fdl" button on a streaming video opens a
-menu; the toolbar popup lists the same choices; the page context menu downloads the best
-quality.
+**One click.** The extension never asks for a quality: the in-page button, the popup's big
+"Download video" button and the context menu just send the video, and with **Smart downloads**
+on (the default; the big switch in the app's header, the tray menu and the extension popup)
+fdl starts it at once - with the folder (and, for videos, quality/audio/subtitles) you chose
+last time for that site, else the defaults. With it off, or when you add something by hand
+(Add download, clipboard), one dialog asks for quality, audio, subtitles, name and folder, and
+fdl remembers the answer. "Options > Forget what fdl has learned" wipes the memory.
+Video files are named from the page: the content script reads the show/season/episode or movie
+title from the page's structured data, meta tags and headings ("Show - S02E05 - Episode name"),
+not yt-dlp's numeric id. The theme follows the desktop (also GNOME's dark switch) or can be set
+under Options.

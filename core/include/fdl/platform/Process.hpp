@@ -12,6 +12,7 @@ namespace fdl::platform {
 
 struct ProcessResult {
     bool started = false;
+    std::string startError;  // why not, when !started (the OS's message)
     bool timedOut = false;
     bool cancelled = false;  // `stop` was requested
     int exitCode = -1;       // -1 if it didn't exit normally

@@ -132,7 +132,9 @@ void YtdlpJob::start() {
         registerGroup(pgid_, true);
     });
     connect(proc_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
-        if (e == QProcess::FailedToStart) publish(State::Failed, "cannot start yt-dlp");
+        if (e == QProcess::FailedToStart)
+            publish(State::Failed, ("cannot start yt-dlp (" + proc_->program() + ": " + proc_->errorString() +
+                                    "); try reinstalling it").toStdString());
     });
     stopping_ = false;
     lastError_.clear();

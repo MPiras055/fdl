@@ -4,6 +4,7 @@
 #include "fdl/model/Settings.hpp"
 
 class QCheckBox;
+class QComboBox;
 class QLineEdit;
 class QSpinBox;
 class QTabWidget;
@@ -19,6 +20,7 @@ public:
     SettingsDialog(const Settings& s, QWidget* parent = nullptr);
     Settings settings() const;
     void showPage(Page p);
+    bool forgetHabits() const { return forgetHabits_; }  // wipe what smart downloads learned
 
 private:
     Settings base_;
@@ -28,6 +30,9 @@ private:
     QCheckBox *useCats_, *clipboard_, *schedOn_, *adaptive_, *extract_, *deleteArchive_;
     QSpinBox* extractThreads_;
     QTimeEdit *start_, *stop_;
+    QCheckBox* smart_;
+    QComboBox* theme_;
+    bool forgetHabits_ = false;
     QTableWidget* cats_;
 };
 

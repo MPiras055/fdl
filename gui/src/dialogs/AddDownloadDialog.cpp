@@ -19,6 +19,7 @@
 #include <thread>
 
 #include "fdl/gui/app/Format.hpp"
+#include "fdl/gui/ui/FolderPicker.hpp"
 #include "fdl/util/Checksum.hpp"
 #include "fdl/net/Url.hpp"
 
@@ -32,15 +33,13 @@ AddDownloadDialog::AddDownloadDialog(const Settings& settings, const DownloadReq
     url_ = new QLineEdit(QString::fromStdString(prefill.url));
     name_ = new QLineEdit(QString::fromStdString(prefill.fileName));
     name_->setPlaceholderText(tr("automatic"));
+    connect(name_, &QLineEdit::textEdited, this, [this] { renamed_ = !name_->text().trimmed().isEmpty(); });
     category_ = new QComboBox;
     category_->addItem(tr("General"));
     for (const auto& c : settings.categories) category_->addItem(QString::fromStdString(c.name));
-    dir_ = new QLineEdit(QString::fromStdString(prefill.dir.empty() ? settings.downloadDir : prefill.dir));
-    auto* browse = new QToolButton;
-    browse->setText(QStringLiteral("…"));
-    auto* dirRow = new QHBoxLayout;
-    dirRow->addWidget(dir_);
-    dirRow->addWidget(browse);
+    folder_ = new FolderPicker(QString::fromStdString(settings.downloadDir));
+    dir_ = folder_->edit();
+    dir_->setText(QString::fromStdString(prefill.dir.empty() ? settings.downloadDir : prefill.dir));
     info_ = new QLabel;
     info_->setWordWrap(true);
     startNow_ = new QCheckBox(tr("Start download now"));
@@ -49,7 +48,7 @@ AddDownloadDialog::AddDownloadDialog(const Settings& settings, const DownloadReq
     auto* form = new QFormLayout;
     form->addRow(tr("URL:"), url_);
     form->addRow(tr("Category:"), category_);
-    form->addRow(tr("Save to:"), dirRow);
+    form->addRow(tr("Save to:"), folder_);
     form->addRow(tr("File name:"), name_);
     form->addRow(QString(), info_);
 
@@ -96,11 +95,12 @@ AddDownloadDialog::AddDownloadDialog(const Settings& settings, const DownloadReq
     lay->addWidget(startNow_);
     lay->addWidget(buttons);
 
-    connect(browse, &QToolButton::clicked, this, [this] {
-        auto d = QFileDialog::getExistingDirectory(this, tr("Save to"), dir_->text());
-        if (!d.isEmpty()) dir_->setText(d);
-    });
+    connect(folder_, &FolderPicker::chosen, this, [this] { dirPinned_ = true; });  // a folder picked by hand stays
     connect(category_, &QComboBox::currentIndexChanged, this, &AddDownloadDialog::updateDirFromCategory);
+    connect(category_, &QComboBox::activated, this, [this] {  // the user picked one: that wins
+        dirPinned_ = false;
+        updateDirFromCategory();
+    });
     connect(url_, &QLineEdit::editingFinished, this, &AddDownloadDialog::probeUrl);
 
     if (!prefill.fileName.empty())
@@ -110,6 +110,7 @@ AddDownloadDialog::AddDownloadDialog(const Settings& settings, const DownloadReq
 }
 
 void AddDownloadDialog::updateDirFromCategory() {
+    if (dirPinned_) return;
     int i = category_->currentIndex();
     if (i <= 0 || !settings_.useCategories) {
         dir_->setText(QString::fromStdString(settings_.downloadDir));
@@ -148,6 +149,19 @@ void AddDownloadDialog::onProbed(const QString& url, const ProbeResult& r) {
                             QString::fromStdString(r.contentType)));
     if (name_->text().isEmpty()) name_->setText(QString::fromStdString(r.fileName));
     if (const Category* c = settings_.categoryFor(r.fileName)) category_->setCurrentText(QString::fromStdString(c->name));
+}
+
+void AddDownloadDialog::setRecentFolders(const QStringList& folders) { folder_->setRecentFolders(folders); }
+
+bool AddDownloadDialog::dirChanged() const {
+    auto name = name_->text().trimmed().toStdString();
+    return dir_->text().trimmed().toStdString() != settings_.dirFor(name).string();
+}
+
+void AddDownloadDialog::setPreferredDir(const std::string& dir) {
+    if (dir.empty()) return;
+    dir_->setText(QString::fromStdString(dir));
+    dirPinned_ = true;
 }
 
 DownloadRequest AddDownloadDialog::request() const {

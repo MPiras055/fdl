@@ -60,6 +60,7 @@ private:
     std::vector<Clock::time_point> retryAt_;
     std::vector<Request*> active_;       // the requests in flight (few; reqs_ has one slot per entry)
     std::size_t appended_ = 0;           // entries [0, appended_) are in .part
+    std::size_t cursor_ = 0;             // entries [appended_, cursor_) are all fetched or in flight
     std::int64_t appendedBytes_ = 0;
     // Running totals, so progress doesn't walk the whole playlist on every tick:
     std::int64_t parkedBytes_ = 0;       // fetched, not yet appended

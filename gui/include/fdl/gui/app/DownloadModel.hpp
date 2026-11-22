@@ -2,6 +2,7 @@
 #include <QAbstractTableModel>
 #include <QHash>
 #include <QStyledItemDelegate>
+#include <QRect>
 
 #include <vector>
 
@@ -18,7 +19,7 @@ class DownloadModel : public QAbstractTableModel {
     Q_OBJECT
 public:
     enum Column { Name, Size, Progress, Status, Speed, Eta, Added, ColumnCount };
-    enum Role { IdRole = Qt::UserRole + 1, StateRole, CategoryRole, FractionRole };
+    enum Role { IdRole = Qt::UserRole + 1, StateRole, CategoryRole, FractionRole, DetailRole, AddedRole };
 
     using QAbstractTableModel::QAbstractTableModel;
 
@@ -44,7 +45,28 @@ private:
     QHash<DownloadId, int> index_;
 };
 
-// Draws the Progress column as a progress bar.
+// One line of text about the download's progress or outcome ("45% · 120 MB of 270 MB · 5 MB/s · 1 min left").
+QString detailText(const Row& r);
+
+// Draws a download as a card: state badge, name, progress line and bar, and a button to
+// pause/resume (or open the folder when finished) that reports clicks as actionClicked().
+class DownloadDelegate : public QStyledItemDelegate {
+    Q_OBJECT
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void paint(QPainter* p, const QStyleOptionViewItem& opt, const QModelIndex& idx) const override;
+    QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const override { return {200, 74}; }
+    bool editorEvent(QEvent* e, QAbstractItemModel* m, const QStyleOptionViewItem& opt, const QModelIndex& idx) override;
+    bool helpEvent(QHelpEvent* e, QAbstractItemView* view, const QStyleOptionViewItem& opt, const QModelIndex& idx) override;
+
+signals:
+    void actionClicked(fdl::DownloadId id);
+
+private:
+    static QRect buttonRect(const QRect& card);
+};
+
+// Draws the Progress column as a progress bar (the details tables).
 class ProgressDelegate : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;

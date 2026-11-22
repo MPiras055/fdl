@@ -85,7 +85,10 @@ std::filesystem::path MediaJob::plannedPath(const MediaInfo& info, const Downloa
                            audio.empty() ? preferredAudioLanguage(audioTracks(info)) : audio);
     if (!sel) return {};
     MediaInfo named = info;  // the page title beats e.g. "master" from a bare playlist URL
-    if (auto title = j.value("title", std::string{}); !title.empty()) named.title = title;
+    if (auto title = j.value("title", std::string{}); !title.empty()) {
+        named.title = title;
+        named.id.clear();  // a real title says what it is; yt-dlp's id ("794359") only adds noise
+    }
     fs::path dir = req.dir.empty() ? settings.dirFor("media." + sel->ext) : fs::path(req.dir);
     return dir / mediaFileName(named, sel->ext);
 }

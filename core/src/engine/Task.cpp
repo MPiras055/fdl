@@ -19,8 +19,11 @@ void Task::freshFailureFlag(IoQueue& io) {
 }
 
 void Task::resetControl(bool adaptive) {
-    int start = adaptive ? std::min(4, maxConns) : maxConns;
-    ctl = ConnectionController(maxConns, start);
+    // HLS fragments are small and independent: waiting for slow start to ramp up wastes
+    // most of a short download, so they begin at the maximum and only back off on push-back.
+    bool hls = transfer && std::holds_alternative<HlsTransfer>(*transfer);
+    int start = adaptive && !hls ? std::min(8, maxConns) : maxConns;
+    ctl = ConnectionController(maxConns, start, !hls);
     ctlStart = lastControl = Clock::now();
     ctlBytes = visit([](const auto& t) { return t.downloaded(); });
     ctlErrors = 0;

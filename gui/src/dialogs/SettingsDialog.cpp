@@ -1,6 +1,7 @@
 #include "fdl/gui/dialogs/SettingsDialog.hpp"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFormLayout>
@@ -71,7 +72,7 @@ SettingsDialog::SettingsDialog(const Settings& s, QWidget* parent) : QDialog(par
     clipboard_->setChecked(s.monitorClipboard);
     clipExt_ = new QLineEdit(joinExt(s.clipboardExtensions));
     gf->addRow(tr("Download folder:"), dirRow);
-    adaptive_ = new QCheckBox(tr("Adaptive: start with 4 connections, add more while speed improves"));
+    adaptive_ = new QCheckBox(tr("Adaptive: start with 8 connections, add more while speed improves"));
     adaptive_->setChecked(s.adaptiveConnections);
     adaptive_->setToolTip(tr("Grows like TCP CUBIC and backs off when the server pushes back "
                              "(HTTP 429/503, refused connections) or extra connections stop helping."));
@@ -83,6 +84,25 @@ SettingsDialog::SettingsDialog(const Settings& s, QWidget* parent) : QDialog(par
     extractThreads_->setRange(0, 64);
     extractThreads_->setSpecialValueText(tr("All CPU cores"));
     extractThreads_->setValue(s.extractThreads);
+    smart_ = new QCheckBox(tr("Smart downloads: a click in the browser starts the download at once"));
+    smart_->setChecked(s.smartDownloads);
+    smart_->setToolTip(tr("Downloads sent from the browser start without asking, with the folder and (for videos) the "
+                          "quality, audio and subtitles you chose last time for that site - or the defaults. "
+                          "Off: fdl shows a dialog first."));
+    auto* forget = new QPushButton(tr("Forget what fdl has learned"));
+    connect(forget, &QPushButton::clicked, this, [this, forget] {
+        forgetHabits_ = true;
+        forget->setText(tr("Will be forgotten when you press OK"));
+        forget->setEnabled(false);
+    });
+    theme_ = new QComboBox;
+    theme_->addItem(tr("Follow the system"), QStringLiteral("system"));
+    theme_->addItem(tr("Light"), QStringLiteral("light"));
+    theme_->addItem(tr("Dark"), QStringLiteral("dark"));
+    theme_->setCurrentIndex(std::max(0, theme_->findData(QString::fromStdString(s.theme))));
+    gf->addRow(tr("Appearance:"), theme_);
+    gf->addRow(smart_);
+    gf->addRow(forget);
     gf->addRow(tr("Max connections per download:"), conns_);
     gf->addRow(adaptive_);
     gf->addRow(tr("Simultaneous downloads:"), concurrent_);
@@ -169,6 +189,8 @@ Settings SettingsDialog::settings() const {
     s.downloadDir = dir_->text().trimmed().toStdString();
     s.connections = conns_->value();
     s.adaptiveConnections = adaptive_->isChecked();
+    s.smartDownloads = smart_->isChecked();
+    s.theme = theme_->currentData().toString().toStdString();
     s.autoExtract = extract_->isChecked();
     s.deleteArchiveAfterExtract = deleteArchive_->isChecked();
     s.extractThreads = extractThreads_->value();

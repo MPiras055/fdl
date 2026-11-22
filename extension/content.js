@@ -1,6 +1,6 @@
-// "Download with fdl" button over <video> elements. Direct video files are sent as-is;
-// streaming players (blob:/MSE, e.g. YouTube) open a menu with the qualities and formats
-// the page offers (resolved by yt-dlp through fdl).
+// "Download with fdl" button over <video> elements. One click sends the video to fdl: direct
+// files as they are, streaming players (blob:/MSE, e.g. YouTube) as the page, which yt-dlp
+// resolves. There is no menu here: quality, audio and subtitles are decided in the app.
 (() => {
   const api = globalThis.browser ?? globalThis.chrome;
 
@@ -34,7 +34,7 @@
   }
 
   // Tell the background script about the first <video> on this page (or frame): it has fdl
-  // look up the formats right away, so the menu opens without waiting for yt-dlp.
+  // look up the formats right away, so the app can start without waiting for yt-dlp.
   let reported = false;
   const reportVideo = () => {
     if (reported || !alive() || !document.querySelector("video")) return;
@@ -50,6 +50,16 @@
   videoWatch.observe(document.documentElement, { childList: true, subtree: true });
   reportVideo();
 
+  // The background script asks the top frame what this page's video is called.
+  api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type !== "fdl-meta" || !alive() || window !== window.top) return;
+    try {
+      sendResponse(globalThis.fdlMeta ? globalThis.fdlMeta.collect(document, location) : null);
+    } catch {
+      sendResponse(null);
+    }
+  });
+
   // Closed shadow root: page styles can't reach (or break) our UI.
   const host = document.createElement("fdl-ui");
   const root = host.attachShadow({ mode: "closed" });
@@ -59,30 +69,13 @@
       .btn { position: absolute; z-index: 2147483647; display: none; padding: 5px 9px;
              font: 12px/1.2 system-ui, sans-serif; color: #fff; background: rgba(20, 90, 200, .92);
              border: 0; border-radius: 4px; cursor: pointer; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
-      .menu { position: absolute; z-index: 2147483647; display: none; min-width: 240px; max-width: 340px;
-              max-height: 60vh; overflow: auto; padding: 4px 0; font: 13px/1.3 system-ui, sans-serif;
-              color: #222; background: #fff; border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.35); }
-      .title { padding: 6px 12px 4px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .head { padding: 6px 12px 2px; font-size: 11px; text-transform: uppercase; color: #777; }
-      .opt { display: flex; justify-content: space-between; gap: 12px; padding: 6px 12px; cursor: pointer; }
-      .opt:hover { background: #e8f0fe; }
-      .size { color: #777; }
-      .msg { padding: 8px 12px; color: #555; }
-      .err { color: #b00020; }
-      .tracks { padding: 2px 12px 6px; border-bottom: 1px solid #eee; }
-      .track { display: block; padding: 3px 0; color: #444; }
-      .track.sub { padding-left: 8px; }
-      .track select { font: inherit; max-width: 200px; }
     </style>
-    <button class="btn">⬇ Download with fdl</button>
-    <div class="menu"></div>`;
+    <button class="btn">⬇ Download with fdl</button>`;
   const btn = root.querySelector(".btn");
-  const menu = root.querySelector(".menu");
   const LABEL = "⬇ Download with fdl";
 
   let current = null;
   let hideTimer = 0;
-  const formatsCache = new Map(); // page URL -> reply promise
 
   function attach() {
     if (!host.isConnected) document.documentElement.appendChild(host);
@@ -108,7 +101,7 @@
   function hideSoon() {
     clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
-      if (menu.style.display !== "block") btn.style.display = "none";
+      btn.style.display = "none";
     }, 1500);
   }
 
@@ -123,27 +116,10 @@
     }
   });
 
-  on("mousedown", (e) => {
-    if (e.target !== host) closeMenu();
-  });
-
-  function closeMenu() {
-    menu.style.display = "none";
-    hideSoon();
-  }
-
   function flash(text, ok) {
     btn.textContent = text;
     btn.title = text;
     setTimeout(() => (btn.textContent = LABEL), ok ? 2500 : 8000);
-  }
-
-  function human(n) {
-    if (!(n > 0)) return "";
-    const u = ["B", "KB", "MB", "GB"];
-    let i = 0;
-    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-    return `~${n.toFixed(i > 1 ? 1 : 0)} ${u[i]}`;
   }
 
   async function send(msg) {
@@ -157,60 +133,9 @@
     }
   }
 
-  function el(tag, cls, text) {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text !== undefined) e.textContent = text;
-    return e;
-  }
-
-  async function openMenu() {
-    const page = location.href;
-    menu.replaceChildren(el("div", "msg", "Loading available formats…"));
-    menu.style.display = "block";
-    const r = btn.getBoundingClientRect();
-    menu.style.left = `${window.scrollX + Math.max(8, r.right - 260)}px`;
-    menu.style.top = `${window.scrollY + r.bottom + 4}px`;
-
-    if (!formatsCache.has(page)) formatsCache.set(page, send({ type: "formats", url: page }));
-    const res = await formatsCache.get(page);
-    if (menu.style.display !== "block") return;
-    if (!res || !res.ok) {
-      formatsCache.delete(page);
-      menu.replaceChildren(el("div", "msg err", res?.error || "fdl not reachable"));
-      return;
-    }
-    const items = [el("div", "title", res.title || document.title)];
-    const tracks = fdlTracksPicker(res);
-    if (tracks.el) items.push(tracks.el);
-    for (const kind of ["video", "audio"]) {
-      const opts = res.options.filter((o) => o.kind === kind);
-      if (!opts.length) continue;
-      items.push(el("div", "head", kind === "video" ? "Video" : "Audio only"));
-      for (const o of opts) {
-        const row = el("div", "opt");
-        row.append(el("span", "", o.label), el("span", "size", human(o.size)));
-        row.addEventListener("click", async () => {
-          menu.replaceChildren(el("div", "msg", "Sending to fdl…"));
-          const r2 = await send({
-            type: "media", url: res.resolvedUrl || page, referrer: res.referrer || "", format: o.id,
-            tracks: tracks.value(),
-            // A stream playlist has no useful title of its own: use the page's.
-            title: res.source === "stream" ? document.title || res.title || "" : res.title || document.title || "",
-          });
-          menu.style.display = "none";
-          flash(r2 && r2.ok ? `✓ ${o.label} sent to fdl` : `✗ ${r2?.error || "fdl not reachable"}`, r2 && r2.ok);
-        });
-        items.push(row);
-      }
-    }
-    menu.replaceChildren(...items);
-  }
-
   btn.addEventListener("click", async (e) => {
     e.preventDefault();
     e.stopPropagation();
-    if (menu.style.display === "block") return closeMenu();
     if (!current) return;
     if (current.mediaKeys) {
       // Encrypted Media Extensions in use (Widevine/PlayReady/FairPlay): the stream is
@@ -219,13 +144,10 @@
       return;
     }
     const src = current.currentSrc || current.src || current.querySelector("source")?.src || "";
-    if (/^https?:/i.test(src)) {
-      // A plain video file: nothing to choose, download it directly.
-      btn.textContent = "… Sending to fdl";
-      const res = await send({ type: "video", src, pageUrl: location.href });
-      flash(res && res.ok ? "✓ Sent to fdl" : `✗ ${res?.error || "fdl not reachable"}`, res && res.ok);
-      return;
-    }
-    openMenu();
+    // A plain video file goes as it is; a streaming player's page goes to yt-dlp. Either
+    // way fdl decides what else (quality, folder) is needed.
+    btn.textContent = "… Sending to fdl";
+    const res = await send({ type: "video", src, pageUrl: location.href });
+    flash(res && res.ok ? "✓ Sent to fdl" : `✗ ${res?.error || "fdl not reachable"}`, res && res.ok);
   });
 })();

@@ -11,9 +11,13 @@ public:
     static constexpr double kBetaPlateau = 0.85;  // Throughput stopped improving
     static constexpr double kImproveRatio = 1.05; // 5% throughput increase required
 
-    explicit ConnectionController(int maxConns = 8, int initial = 2)
+    // `plateauBackoff` = false: for many small independent requests (HLS fragments), where
+    // a flat throughput means the link is full, not that connections stopped helping. Only
+    // server push-back shrinks the window then, and it regrows by one per update.
+    explicit ConnectionController(int maxConns = 8, int initial = 2, bool plateauBackoff = true)
         : max_(std::max(1, maxConns)),
-          cwnd_(std::clamp(initial, 1, std::max(1, maxConns))) {}
+          cwnd_(std::clamp(initial, 1, std::max(1, maxConns))),
+          plateau_(plateauBackoff) {}
 
     [[nodiscard]] int target() const noexcept {
         return std::max(1, static_cast<int>(std::lround(cwnd_)));
@@ -30,6 +34,11 @@ public:
         }
 
         const bool saturated = active >= target();
+        if (!plateau_) {
+            if (saturated) cwnd_ = std::min(max_, cwnd_ + 1.0);
+            lastSpeed_ = speed;
+            return;
+        }
         const bool improved = (lastSpeed_ <= 0.0) || (speed >= lastSpeed_ * kImproveRatio);
 
         if (slowStart_) {
@@ -92,6 +101,7 @@ private:
     double k_ = 0.0;
     double epoch_ = 0.0;
     double lastSpeed_ = 0.0;
+    bool plateau_ = true;
     bool slowStart_ = true;
     int flat_ = 0;
 };

@@ -20,6 +20,7 @@ add_library(fdl_core STATIC
   src/media/Media.cpp
   src/media/MediaLookup.cpp
   src/model/Download.cpp
+  src/model/Habits.cpp
   src/model/Schedule.cpp
   src/model/Segment.cpp
   src/model/Settings.cpp

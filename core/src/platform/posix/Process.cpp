@@ -1,6 +1,7 @@
 #include "fdl/platform/Process.hpp"
 
 #include <cerrno>
+#include <cstring>
 #include <cstdlib>
 #include <fcntl.h>
 #include <poll.h>
@@ -51,6 +52,7 @@ ProcessResult runProcess(const std::filesystem::path& exe, const std::vector<std
     ::close(out[1]);
     ::close(err[1]);
     if (rc != 0) {
+        r.startError = std::strerror(rc);
         ::close(out[0]);
         ::close(err[0]);
         return r;

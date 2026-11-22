@@ -1,3 +1,6 @@
+#if defined(__linux__) && __has_include(<malloc.h>)
+#include <malloc.h>
+#endif
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QJsonDocument>
@@ -14,6 +17,7 @@
 #include "fdl/gui/app/MainWindow.hpp"
 #include "fdl/model/Settings.hpp"
 #include "fdl/gui/platform/QuitOnSignal.hpp"
+#include "fdl/gui/ui/Theme.hpp"
 
 
 namespace {
@@ -38,6 +42,11 @@ bool forwardToRunningInstance(const QStringList& urls) {
 }  // namespace
 
 int main(int argc, char** argv) {
+#if defined(__linux__) && defined(M_ARENA_MAX)
+    // One malloc arena per thread is glibc's default: with a dozen worker threads that means
+    // memory that is freed but never handed back. Two arenas are plenty for this workload.
+    mallopt(M_ARENA_MAX, 2);
+#endif
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("fdl"));
     QApplication::setApplicationVersion(QStringLiteral("0.1.0"));

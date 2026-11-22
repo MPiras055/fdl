@@ -61,6 +61,8 @@ void to_json(nlohmann::json& j, const Settings& s) {
         {"proxy", s.proxy},
         {"userAgent", s.userAgent},
         {"useCategories", s.useCategories},
+        {"smartDownloads", s.smartDownloads},
+        {"theme", s.theme},
         {"monitorClipboard", s.monitorClipboard},
         {"clipboardExtensions", s.clipboardExtensions},
         {"schedule", {{"enabled", s.schedule.enabled}, {"start", s.schedule.startMinute}, {"stop", s.schedule.stopMinute}}},
@@ -85,6 +87,9 @@ void from_json(const nlohmann::json& j, Settings& s) {
     s.proxy = j.value("proxy", d.proxy);
     s.userAgent = j.value("userAgent", d.userAgent);
     s.useCategories = j.value("useCategories", d.useCategories);
+    s.smartDownloads = j.value("smartDownloads", d.smartDownloads);
+    s.theme = j.value("theme", d.theme);
+    if (s.theme != "light" && s.theme != "dark") s.theme = "system";
     s.monitorClipboard = j.value("monitorClipboard", d.monitorClipboard);
     s.clipboardExtensions = j.value("clipboardExtensions", d.clipboardExtensions);
     s.schedule = d.schedule;

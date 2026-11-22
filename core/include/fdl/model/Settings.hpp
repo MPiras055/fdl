@@ -18,8 +18,8 @@ struct Category {
 
 struct Settings {
     std::string downloadDir;             // default: ~/Downloads
-    int connections = 8;                 // max per download, 1..32
-    bool adaptiveConnections = true;     // start with 4 and grow CUBIC-style while speed improves
+    int connections = 16;                // max per download, 1..32 (adaptive: starts at 8)
+    bool adaptiveConnections = true;     // start with 8 and grow CUBIC-style while speed improves
     bool autoExtract = true;             // unpack archives after download
     bool deleteArchiveAfterExtract = false;
     int extractThreads = 0;              // 0 = number of CPU cores
@@ -28,6 +28,8 @@ struct Settings {
     std::string proxy;                   // e.g. "http://host:3128", "socks5h://host:1080"
     std::string userAgent = "fdl/0.1";
     bool useCategories = true;
+    bool smartDownloads = true;          // downloads sent from the browser start at once (earlier choices, else defaults)
+    std::string theme = "system";        // "system" | "light" | "dark"
     bool monitorClipboard = true;
     std::vector<std::string> clipboardExtensions;
     Schedule schedule;

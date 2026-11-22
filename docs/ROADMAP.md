@@ -5,6 +5,120 @@ hardest: **S** ≈ an afternoon, **M** ≈ a few days, **L** ≈ a week or two, 
 project of its own. Items point at evidence (a measurement or a place in the code) where
 there is some; the rest are ideas, not known problems.
 
+## Plan — next steps (22 November 2026)
+
+Where we are: the engine downloads files, segmented and HLS, with an adaptive connection
+count; the browser extension sends a video with one click; the app decides (smart downloads
+learn your folders/qualities per site); videos are named from the page; the UI is themed
+(light/dark) with a Steam-style speed graph. This plan orders what is left by *value to the
+person clicking "download"*, not by difficulty (sizes S/M/L/XL as below). Each phase ends
+with something measurable.
+
+### Phase 1 — Trust: it must keep working (1–2 weeks)
+
+The yt-dlp breakage after the Python upgrade showed the weakest spot: fdl depends on tools
+outside itself and fails with a vague message when they rot.
+
+- [ ] **T1 (S) Health check on start** — verify `yt-dlp` runs (not just exists), `ffmpeg`
+  exists, the download folder is writable and has space; show a banner with a one-click fix
+  ("yt-dlp is broken: reinstall") instead of a failed download later.
+- [ ] **T2 (M) yt-dlp self-management** — find the newest of several installs, update it
+  (`yt-dlp -U` or a pinned standalone binary in `~/.local/share/fdl/`) when a lookup fails with
+  an extractor error (the usual cause is a site change), and retry once.
+- [ ] **T3 (M) GUI smoke tests** (offscreen): add dialog, smart auto-start, media dialog,
+  progress dialog with 50 000 segments (the freeze regression), theme switch. Today only the
+  engine and the IPC path are tested.
+- [ ] **T4 (S) Fix B1–B3** from the bug list; **T5 (M)** CI that builds + runs all tests +
+  the benchmarks, failing on a >15 % regression (`tests/bench/bench.py`, `gui_bench.py`).
+
+Done when: breaking yt-dlp on purpose gives a banner and a working fix in one click, and CI is
+green on every change.
+
+### Phase 2 — Smart downloads that feel like magic (2–3 weeks)
+
+- [ ] **S1 (M) Show/season folders** — with the show/season/episode already read from the page
+  (`extension/meta.js`), save to `Video/Series/<Show>/Season 02/`, and use the drop-down's
+  nested folders as the source of truth (match existing folder names, ignore case/punctuation,
+  create when new). Movies go to `Video/Films/`.
+- [ ] **S2 (M) Naming templates** — `{show} - S{season}E{episode} - {title}` editable in
+  Options, with a live preview; keep the plain-title fallback.
+- [ ] **S3 (M) "What fdl learned" editor** — list per site: folder, quality, audio, subtitles;
+  edit or delete a row (today only "forget everything").
+- [ ] **S4 (M) Season / playlist downloads (F9)** — detect an episode list on the page and
+  offer "download the rest of the season" as one click; queue one job per episode with the
+  same choices.
+- [ ] **S5 (S) Duplicates** — recognise a video/file already downloaded (same site + id or
+  same name + size) and say so, instead of creating "name (1)".
+- [ ] **S6 (S) Notifications that act** — "Completed" with *Open* / *Show in folder* buttons;
+  a failed download offers *Retry now* and shows the reason in plain words.
+
+Done when: sending three episodes of a show from the browser, with no dialog, produces three
+correctly named files in the right season folder.
+
+### Phase 3 — Speed and footprint (ongoing, measure first)
+
+Already shipped: per-connection HTTP/2 streams turned off (P7 — "8 connections" were one TCP
+connection), HLS starts at full width and no longer sawtooths, default max connections 16
+(adaptive start 8), a 25 ms housekeeping tick, a 50 Hz limiter, in-place AES, glibc arenas
+capped. Measured on loopback (so only the CPU/memory side, not the network): −10…15 % CPU,
+AES peak memory 137 → 105 MiB; the real gain is on links with per-connection throttling.
+
+- [ ] **P5 (M) One connection budget per host** — 3 downloads × 16 connections to one CDN is
+  48; share a per-host cap and divide it.
+- [ ] **P6 (M) Remember each host's best connection count** (the adaptive controller's result)
+  and start there next time.
+- [ ] **P8 (M) Split big HLS fragments into byte ranges** — fixes the slow tail
+  (`tail-hls`: 16 s for 12 fragments with 8 connections).
+- [ ] **P10 (M) Decrypt on the disk threads**, not the network thread (the padding length is
+  readable from the last two blocks, so offsets stay known) — frees the network thread at
+  >500 MB/s.
+- [ ] **P9 (M) Resolve before the click** — the extension already prefetches formats; also
+  prefetch the playlist and first fragments for the one-click path.
+- [ ] **P11 (M) Keep out-of-order HLS fragments in memory** (bounded) instead of temp files.
+- [ ] **P12 (S) Measure the GUI under 500 downloads in the list** (model updates, sidebar
+  counts, persistence) and virtualise whatever is O(n) per event.
+- [ ] **P13 (L) Real-network benchmark** (a rented VM or `tc netem` for latency/loss) — the
+  loopback numbers say nothing about congestion behaviour; tune CUBIC constants there.
+
+Done when: a documented table of throughput on three real links (home, VPS, per-connection
+throttled CDN) beats the browser's own downloader and yt-dlp `-N 16`.
+
+### Phase 4 — Control (3–4 weeks)
+
+- [ ] **F8 (M) Per-download speed limit** and a one-click "turbo / limit" toggle in the header.
+- [ ] **F10 (M) Queues with priorities**, drag to reorder; the scheduler per queue.
+- [ ] **F11 (M) After-download actions** — open, run a command, shut down/sleep, move into
+  the media library.
+- [ ] **F12 (M) Secrets in the system keyring** (cookies, passwords) instead of the database.
+- [ ] **F13 (M) Translations** (Italian first).
+
+### Phase 5 — Reach (a month)
+
+- [ ] **F17 (L) Packaging** — Flatpak (the user's browsers are Flatpak: the host wrapper
+  already exists), RPM, AppImage; Windows/macOS builds (Q4 first: the `win32/` code is
+  unverified).
+- [ ] **Firefox** — verify the Manifest V3 extension (background `scripts`, `tabs.sendMessage`
+  `frameId`) and publish it.
+- [ ] **F16 (L) Remote control** — a local web page/API: add and watch downloads from a phone.
+
+### Phase 6 — Big bets (decide later, each is a project)
+
+- [ ] **F14 (M→L) Native DASH** (so the yt-dlp fallback is rarely needed).
+- [ ] **F15 (L) Live HLS recording**.
+- [ ] **F18 (L) Site grabber** (mirror a folder/page of links).
+- [ ] **F19 (XL) BitTorrent / magnet** — only if people actually ask; it is a different product.
+
+### Not planned
+
+DRM circumvention (Encrypted Media Extensions are detected and refused), and anything that
+needs a hosted service.
+
+### How we decide
+
+1. A regression in speed, memory or the freeze gets fixed before any feature.
+2. A feature ships only with a test (engine: unit/integration; app: offscreen smoke test).
+3. After each phase: update this file, the README and the benchmark table.
+
 ## Checklist
 
 Item numbers refer to the sections below (F = feature, B = bug/robustness, Q = code
@@ -31,6 +145,11 @@ quality, P = performance).
 - [x] Q1 `compile_commands.json` exported; `.clangd` and `.clang-tidy` added; clang-tidy clean
 - [x] Q2 Platform code moved into `platform/` folders (no OS `#ifdef`s elsewhere)
 - [x] Q3 `ARCHITECTURE.md`: how the code is organized
+- [x] One-click browser downloads: the extension never asks; the app decides (smart downloads, folder/quality memory)
+- [x] Videos named from the page (show, season, episode), not yt-dlp's id
+- [x] Themed UI (light/dark following GNOME), card list, Steam-style speed graph, progress dialog that can't freeze
+- [x] Folder drop-down: default folder, nested sub-folders, recent folders, new folder
+- [x] yt-dlp lookups retry as Chrome (curl_cffi) / plain on 403/410; clearer "cannot start" errors
 
 **Next — bugs and robustness**
 
@@ -69,7 +188,7 @@ quality, P = performance).
 - [x] P4 (S) Reuse curl easy handles — no measurable gain locally
 - [ ] P5 (M) One connection budget per host
 - [ ] P6 (M) Remember each host's best connection count
-- [ ] P7 (M) Control HTTP/2 multiplexing
+- [x] P7 (M) Control HTTP/2 multiplexing — one TCP connection per request (`CURLPIPE_NOTHING`); "8 connections" used to be 8 streams on one
 - [ ] P8 (M) Split big HLS fragments into byte ranges
 - [ ] P9 (M) Resolve before the click
 - [ ] P10 (M) Decrypt and write as data arrives

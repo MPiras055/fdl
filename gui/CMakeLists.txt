@@ -10,9 +10,11 @@ add_executable(fdl-gui WIN32 MACOSX_BUNDLE
                                      ${H}/app/Format.hpp ${H}/app/Ipc.hpp
   src/dialogs/AddDownloadDialog.cpp  ${H}/dialogs/AddDownloadDialog.hpp
   src/dialogs/CleanupDialog.cpp      ${H}/dialogs/CleanupDialog.hpp
-  src/dialogs/MediaTracksDialog.cpp  ${H}/dialogs/MediaTracksDialog.hpp
+  src/dialogs/MediaDownloadDialog.cpp  ${H}/dialogs/MediaDownloadDialog.hpp
   src/dialogs/ProgressDialog.cpp     ${H}/dialogs/ProgressDialog.hpp
   src/dialogs/SettingsDialog.cpp     ${H}/dialogs/SettingsDialog.hpp
+  src/ui/Theme.cpp                   ${H}/ui/Theme.hpp
+  src/ui/FolderPicker.cpp            ${H}/ui/FolderPicker.hpp
   src/media/MediaJob.cpp             ${H}/media/MediaJob.hpp
   src/media/MediaResolver.cpp        ${H}/media/MediaResolver.hpp
   src/media/YtdlpJob.cpp             ${H}/media/YtdlpJob.hpp

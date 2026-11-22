@@ -148,7 +148,11 @@ def main():
         with sqlite3.connect(db) as c:
             c.execute("create table settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             c.execute("insert into settings values('settings', ?)",
-                      (json.dumps({"downloadDir": out, "monitorClipboard": False, "connections": 4}),))
+                      (json.dumps({"downloadDir": out, "monitorClipboard": False, "connections": 4, "smartDownloads": True}),))
+            # What fdl has learned about this site: always 720p MP4, into a folder of its own.
+            c.execute("insert into settings values('habits', ?)", (json.dumps({"site:youtube.com": [
+                {"dir": os.path.join(out, "Habit"), "renamed": False, "format": "v720-mp4", "audio": "",
+                 "subs": [], "subFormat": "vtt", "at": 1}]}),))
         env = dict(os.environ, XDG_CONFIG_HOME=cfg, USER="fdl-media-test", QT_QPA_PLATFORM="offscreen",
                    PATH=bindir + os.pathsep + os.environ["PATH"], FDL_TEST_BASE=f"http://127.0.0.1:{port}",
                    FDL_TEST_VIDEO=video, FDL_TEST_AUDIO=audio, FDL_TEST_HLS=hls)
@@ -208,7 +212,7 @@ def main():
                     any(x["selected"] for x in reply.get("subtitles", [])):
                 failures.append(f"formats reply subtitles: {reply.get('subtitles')}")
             # A stale yt-dlp leftover under the video part's name: the engine must dodge it.
-            planted = "HLS Show [hls1].fhls-1500.mp4.part"
+            planted = "HLS Show.fhls-1500.mp4.part"
             os.makedirs(os.path.join(out, "Video"), exist_ok=True)
             with open(os.path.join(out, "Video", planted), "w") as f:
                 f.write("stale")
@@ -236,7 +240,7 @@ def main():
                         ("fdlfrags" in f or ".fhls" in f or ".part" in f or ".faudio" in f)]
                 if left:
                     failures.append(f"hls leftovers: {left}")
-                stem = os.path.join(folder, "HLS Show [hls1]")
+                stem = os.path.join(folder, "HLS Show")
                 try:  # SRT: segmented VTT joined, then converted; the .vtt removed
                     ita = open(stem + ".ita.srt").read()
                     if not ita.startswith("1\n00:00:01,000 --> 00:00:02,000\nUno\n") or "2\n00:00:11,000" not in ita:
@@ -308,6 +312,19 @@ def main():
             elif abs(float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
                                            res[1]], capture_output=True, text=True).stdout or 0) - 20) > 0.5:
                 failures.append("continued download is not the full 20 s")
+
+            # 7) Smart downloads: "auto" from the extension, a consistent history for the site:
+            #    no dialog (it would block here), the remembered quality and folder are used.
+            with sqlite3.connect(db) as c:
+                last = c.execute("select max(id) from downloads").fetchone()[0]
+            r = native(host, {"type": "add", "handler": "media", "url": "https://www.youtube.com/watch?v=test123",
+                              "format": "auto", "title": "Smart Clip", "pageUrl": "https://www.youtube.com/watch?v=test123"})
+            res = wait_for(db, last + 1)
+            print("smart:", res)
+            if not r.get("ok") or not res or res[0] != "completed":
+                failures.append(f"smart download did not run by itself: {r} {res}")
+            elif os.path.join(out, "Habit") != os.path.dirname(res[1]) or not res[1].endswith(".mp4"):
+                failures.append(f"smart download ignored the remembered folder/format: {res[1]}")
         finally:
             g.terminate()
             g.wait()

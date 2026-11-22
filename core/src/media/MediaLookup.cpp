@@ -24,35 +24,82 @@ fs::path findYtdlp() {
     return platform::findExecutable("yt-dlp", {home / ".local" / "bin", "/usr/local/bin", "/opt/homebrew/bin"});
 }
 
+namespace {
+
+std::string ytdlpError(const platform::ProcessResult& p) {
+    std::string error;
+    std::istringstream lines(p.err);
+    for (std::string line; std::getline(lines, line);)
+        if (line.starts_with("ERROR:")) error = line.substr(line.find_first_not_of(' ', 6));
+    return error.empty() ? "yt-dlp failed (exit code " + std::to_string(p.exitCode) + ")" : error;
+}
+
+// Sites answer a Python client that claims to be a browser (the browser's User-Agent over
+// yt-dlp's own TLS fingerprint) with 403/410 or a challenge page.
+bool looksBlocked(const std::string& error) {
+    return error.find("HTTP Error 4") != std::string::npos || error.find("Unable to download webpage") != std::string::npos;
+}
+
+}  // namespace
+
 MediaLookupResult runMediaLookup(const fs::path& ytdlp, const std::string& url, const MediaContext& ctx,
                                  const std::stop_token& stop) {
     if (ytdlp.empty()) return {std::nullopt, "yt-dlp is not installed"};
-    std::vector<std::string> args{"-J", "--no-playlist", "--no-warnings"};
-    if (!ctx.referrer.empty()) args.insert(args.end(), {"--referer", ctx.referrer});
-    if (!ctx.userAgent.empty()) args.insert(args.end(), {"--user-agent", ctx.userAgent});
     fs::path cookies;
-    if (auto text = netscapeCookies(ctx.cookiesJson); !text.empty()) {
+    if (auto text = netscapeCookies(ctx.cookiesJson); !text.empty())
         cookies = platform::writePrivateTempFile("fdl-cookies-", ".txt", text);
+
+    // Attempt 0 mimics the browser's request (its User-Agent, referrer, cookies). If the
+    // site blocks that, retry as a real Chrome (curl_cffi, when yt-dlp has it), then as
+    // plain yt-dlp: whichever the site accepts.
+    enum Attempt { AsBrowser, Impersonate, Plain, Count };
+    std::string firstError;
+    MediaLookupResult last{std::nullopt, {}};
+    for (int attempt = 0; attempt < Count; ++attempt) {
+        // Only the stable core: skip YouTube's per-language auto-translated subtitle lists
+        // (hundreds of entries to build and parse), and don't hang on a stalled socket.
+        std::vector<std::string> args{"-J",
+                                      "--no-playlist",
+                                      "--no-warnings",
+                                      "--socket-timeout", "20",
+                                      "--extractor-retries", "2",
+                                      "--extractor-args", "youtube:skip=translated_subs"};
+        if (attempt == Impersonate) args.insert(args.end(), {"--impersonate", "chrome"});
+        if (attempt != Plain && !ctx.referrer.empty()) args.insert(args.end(), {"--referer", ctx.referrer});
+        if (attempt == AsBrowser && !ctx.userAgent.empty()) args.insert(args.end(), {"--user-agent", ctx.userAgent});
         if (!cookies.empty()) args.insert(args.end(), {"--cookies", cookies.string()});
+        args.insert(args.end(), {"--", url});
+        auto p = platform::runProcess(ytdlp, args, kTimeout, stop);
+
+        if (!p.started) {
+            // ENOENT for a file that exists: a script whose interpreter is gone (a pipx/venv
+            // install left behind by a Python upgrade).
+            std::string why = p.startError.empty() ? "" : " (" + ytdlp.string() + ": " + p.startError + ")";
+            last = {std::nullopt, "cannot start yt-dlp" + why + "; try reinstalling it"};
+            break;
+        }
+        if (p.cancelled) {
+            last = {std::nullopt, "cancelled"};
+            break;
+        }
+        if (p.timedOut) {
+            last = {std::nullopt, "yt-dlp took too long"};
+            break;
+        }
+        if (p.exitCode == 0) {
+            std::string error;
+            auto info = parseYtdlpJson(p.out, &error);
+            last = {std::move(info), error};
+            break;
+        }
+        last = {std::nullopt, ytdlpError(p)};
+        if (attempt == AsBrowser) firstError = last.error;
+        if (!looksBlocked(last.error)) break;
     }
-    args.insert(args.end(), {"--", url});
-    auto p = platform::runProcess(ytdlp, args, kTimeout, stop);
+    if (!last.info && !firstError.empty() && looksBlocked(last.error)) last.error = firstError;  // the most telling one
     std::error_code ec;
     if (!cookies.empty()) fs::remove(cookies, ec);  // don't leave the session lying around
-
-    if (!p.started) return {std::nullopt, "cannot start yt-dlp"};
-    if (p.cancelled) return {std::nullopt, "cancelled"};
-    if (p.timedOut) return {std::nullopt, "yt-dlp took too long"};
-    if (p.exitCode != 0) {
-        std::string error;
-        std::istringstream lines(p.err);
-        for (std::string line; std::getline(lines, line);)
-            if (line.starts_with("ERROR:")) error = line.substr(line.find_first_not_of(' ', 6));
-        return {std::nullopt, error.empty() ? "yt-dlp failed (exit code " + std::to_string(p.exitCode) + ")" : error};
-    }
-    std::string error;
-    auto info = parseYtdlpJson(p.out, &error);
-    return {std::move(info), error};
+    return last;
 }
 
 MediaLookups::MediaLookups(WorkerPool& pool, fs::path ytdlp) : pool_(pool), ytdlp_(std::move(ytdlp)) {}

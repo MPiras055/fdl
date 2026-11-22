@@ -21,8 +21,9 @@ async function cookiesFor(url) {
 
 // handler "media": `url` is a web page with a streaming player (YouTube etc.). fdl asks
 // yt-dlp for the stream URLs of the chosen `format` and downloads/merges them itself.
-// `tracks`: {audio, subs, subFormat} picked in a format menu (see tracks.js), if any.
-async function sendToFdl(url, { referrer = "", fileName = "", handler = "", format = "", title = "", cookies = null, tracks = {} } = {}) {
+// The extension never asks for a quality or tracks: fdl decides (by itself when its smart mode
+// knows what you want, else in its own dialog). `pageUrl`: the page the video is on.
+async function sendToFdl(url, { referrer = "", fileName = "", handler = "", format = "", title = "", cookies = null, pageUrl = "" } = {}) {
   const reply = await api.runtime.sendNativeMessage(HOST, {
     type: "add",
     url,
@@ -33,7 +34,8 @@ async function sendToFdl(url, { referrer = "", fileName = "", handler = "", form
     title,
     cookies: cookies ?? (await cookiesFor(url)),
     userAgent: navigator.userAgent,
-    ...tracks,
+    pageUrl,
+    source: "browser",  // a click: fdl needn't ask (smart downloads)
   });
   if (!reply || !reply.ok) throw new Error((reply && reply.error) || "fdl did not accept the download");
 }
@@ -250,13 +252,26 @@ async function mediaCandidates(tabId, pageUrl, tabUrl) {
   return out;
 }
 
-// "Best quality" without a menu: resolve like the menu does, then send the winner.
+// What the page's video is called ("Show - S02E05 - Name", or a movie title), read from the
+// page's DOM by the content script in the top frame (meta.js). null if it can't be read.
+async function pageMeta(tabId) {
+  if (tabId == null || tabId < 0) return null;
+  try {
+    const m = await api.tabs.sendMessage(tabId, { type: "fdl-meta" }, { frameId: 0 });
+    return m && m.title ? m : null;
+  } catch {
+    return null;
+  }
+}
+
+// Resolve which URL yt-dlp understands (stream or page), then hand it to fdl.
 async function sendBestMedia(tabId, pageUrl, tabUrl, title = "") {
   const f = await lookupFormats(tabId, pageUrl, tabUrl);
   if (!f.ok) throw new Error(f.error || "no downloadable video found");
+  const meta = await pageMeta(tabId);
   await sendToFdl(f.resolvedUrl, {
-    handler: "media", format: "best", referrer: f.referrer, title: title || f.title || "",
-    cookies: await cookieList([f.resolvedUrl, f.referrer, tabUrl]),
+    handler: "media", format: "auto", referrer: f.referrer, title: meta?.title || title || f.title || "",
+    pageUrl: tabUrl || pageUrl, cookies: await cookieList([f.resolvedUrl, f.referrer, tabUrl]),
   });
 }
 
@@ -281,7 +296,7 @@ async function lookupFormats(tabId, pageUrl, tabUrl) {
 
 // ---- prefetching -------------------------------------------------------------------------
 // A video or stream on a page: have fdl look up its formats now (yt-dlp takes 2-3 s), so
-// the menu opens at once. Once per candidate per page; ignored if fdl isn't running.
+// the download starts at once. Once per candidate per page; ignored if fdl isn't running.
 const prefetched = new Map(); // tabId -> Set of candidate URLs
 
 async function prefetchFormats(tabId, pageUrl, tabUrl) {
@@ -308,20 +323,20 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case "download":
         await sendToFdl(msg.url, { referrer: msg.referrer || "", handler: msg.handler || "" });
         return { ok: true };
-      case "formats": {
-        // Qualities/formats on offer, via fdl -> yt-dlp (takes a few seconds). Tries the
-        // stream the player uses first, then the page (msg.url: the frame's own URL).
-        const tabId = msg.tabId ?? sender.tab?.id;
-        const tab = tabId != null ? await api.tabs.get(tabId).catch(() => null) : null;
-        return await lookupFormats(tabId, msg.url, tab?.url || msg.url);
-      }
-      case "media":
-        // msg.url / msg.referrer: what lookupFormats resolved (resolvedUrl / referrer).
-        await sendToFdl(msg.url, {
-          handler: "media", format: msg.format || "best", title: msg.title || "", referrer: msg.referrer || "",
-          cookies: await cookieList([msg.url, msg.referrer, sender.tab?.url]), tracks: msg.tracks || {},
-        });
+      case "page": {
+        // The popup's big button: the video on the tab's page (or its detected stream).
+        const tab = await api.tabs.get(msg.tabId);
+        await sendBestMedia(msg.tabId, tab.url, tab.url, tab.title || "");
         return { ok: true };
+      }
+      case "getSmart":
+      case "setSmart": {
+        // fdl's own switch (smart downloads); only reachable while fdl is running.
+        const m = { type: "smart" };
+        if (msg.type === "setSmart") m.value = !!msg.value;
+        const reply = await api.runtime.sendNativeMessage(HOST, m).catch(() => null);
+        return reply && reply.ok ? { ok: true, value: !!reply.value } : { ok: false, error: "fdl is not running" };
+      }
       case "videoDetected":
         // A <video> element appeared (content script): prefetch its formats.
         await prefetchFormats(sender.tab?.id, msg.pageUrl || sender.url, sender.tab?.url);
@@ -333,7 +348,9 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const page = msg.pageUrl || sender.url || sender.tab?.url || "";
         const src = msg.src || "";
         if (/^https?:/i.test(src)) {
-          await sendToFdl(src, { referrer: page });
+          const meta = await pageMeta(sender.tab?.id);
+          const ext = (new URL(src).pathname.match(/\.(mp4|mkv|webm|mov|m4v|avi|ts)$/i) || [])[1];
+          await sendToFdl(src, { referrer: page, fileName: meta && ext ? `${meta.title}.${ext.toLowerCase()}` : "" });
         } else if (!src && (media.get(sender.tab?.id) || []).length) {
           await sendToFdl(media.get(sender.tab.id)[0].url, { referrer: page });
         } else {
