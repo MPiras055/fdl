@@ -73,7 +73,7 @@ public:
     std::atomic<bool> stop{false};
     std::atomic<DownloadId> nextId{1};
     std::mutex cmdMutex;
-    std::deque<std::function<void()>> commands;
+    std::vector<std::function<void()>> commands;
     std::thread network;  // last: starts once everything above exists
 
     // ---- threading -------------------------------------------------------------------------
@@ -89,13 +89,15 @@ public:
 
     void run() {
         Clock::time_point lastTick{};
+        std::vector<std::function<void()>> cmds;  // swapped with `commands`: both keep their capacity
         while (!stop) {
-            std::deque<std::function<void()>> cmds;
             {
                 std::lock_guard lk(cmdMutex);
                 cmds.swap(commands);
             }
+            const bool hadCommands = !cmds.empty();
             for (auto& c : cmds) c();
+            cmds.clear();
 
             limiter.refill(Clock::now());
             requests.resumeWaiting(limiter.hasTokens(), [&](const Request& r) { return io->hasRoom(r.task->req.id); });
@@ -107,7 +109,7 @@ public:
             // for nothing. Commands and finished requests refill slots themselves (fill()).
             auto now = Clock::now();
             bool tickSkipped = false;
-            if (!cmds.empty() || now - lastTick >= kTickInterval) {
+            if (hadCommands || now - lastTick >= kTickInterval) {
                 lastTick = now;
                 for (auto& [id, t] : tasks) tick(*t, now);
                 startQueued();

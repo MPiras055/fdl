@@ -1,6 +1,7 @@
 // Native-messaging host: the browser extension talks to us over stdin/stdout
-// (4-byte native-endian length + UTF-8 JSON); we forward requests to fdl-gui over
-// its QLocalSocket, starting the GUI first if it isn't running.
+// (4-byte native-endian length + UTF-8 JSON); we forward requests to fdl-daemon over
+// its QLocalSocket, starting the daemon first if it isn't running. No window is needed:
+// the daemon opens one itself when it has to ask something.
 #include <QCoreApplication>
 #include <QDir>
 #include <QJsonDocument>
@@ -12,7 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 
-#include "fdl/gui/app/Ipc.hpp"
+#include "fdl/service/Ipc.hpp"
 #include "fdl/host/platform/Stdio.hpp"
 
 namespace {
@@ -35,19 +36,19 @@ void writeMessage(const QJsonObject& o) {
     std::fflush(stdout);
 }
 
-QString guiPath() {
-    QString exe = QStringLiteral("fdl-gui" FDL_EXE_SUFFIX);  // ".exe" on Windows (set by CMake)
+QString daemonPath() {
+    QString exe = QStringLiteral("fdl-daemon" FDL_EXE_SUFFIX);  // ".exe" on Windows (set by CMake)
     QString local = QDir(QCoreApplication::applicationDirPath()).filePath(exe);
     return QFile::exists(local) ? local : exe;  // fall back to PATH
 }
 
-// `start`: launch fdl-gui if it isn't running (not for prefetches: merely opening a video
+// `start`: launch fdl-daemon if it isn't running (not for prefetches: merely opening a video
 // page shouldn't start the app).
-bool connectToGui(QLocalSocket& sock, bool start = true) {
+bool connectToDaemon(QLocalSocket& sock, bool start = true) {
     sock.connectToServer(fdl::ipcServerName());
     if (sock.waitForConnected(500)) return true;
     if (!start) return false;
-    if (!QProcess::startDetached(guiPath(), {QStringLiteral("--tray")})) return false;
+    if (!QProcess::startDetached(daemonPath(), {})) return false;
     for (int i = 0; i < 40; ++i) {  // up to ~10 s for the GUI to come up
         QThread::msleep(250);
         sock.connectToServer(fdl::ipcServerName());
@@ -56,15 +57,15 @@ bool connectToGui(QLocalSocket& sock, bool start = true) {
     return false;
 }
 
-QJsonObject forward(const QJsonObject& msg, bool startGui = true) {
+QJsonObject forward(const QJsonObject& msg, bool startDaemon = true) {
     QLocalSocket sock;
-    if (!connectToGui(sock, startGui)) return {{"ok", false}, {"error", "cannot start or reach fdl-gui"}};
+    if (!connectToDaemon(sock, startDaemon)) return {{"ok", false}, {"error", "cannot start or reach fdl-daemon"}};
     sock.write(QJsonDocument(msg).toJson(QJsonDocument::Compact) + '\n');
-    if (!sock.waitForBytesWritten(2000)) return {{"ok", false}, {"error", "write to fdl-gui failed"}};
+    if (!sock.waitForBytesWritten(2000)) return {{"ok", false}, {"error", "write to fdl-daemon failed"}};
     // Format lookups run yt-dlp, which can take a while on slow sites.
     int timeout = msg.value(QStringLiteral("type")).toString() == QStringLiteral("formats") ? 120000 : 5000;
     while (!sock.canReadLine())  // replies can span several reads
-        if (!sock.waitForReadyRead(timeout)) return {{"ok", false}, {"error", "no reply from fdl-gui"}};
+        if (!sock.waitForReadyRead(timeout)) return {{"ok", false}, {"error", "no reply from fdl-daemon"}};
     auto reply = QJsonDocument::fromJson(sock.readLine());
     return reply.isObject() ? reply.object() : QJsonObject{{"ok", true}};
 }
@@ -88,7 +89,9 @@ int main(int argc, char** argv) {
             writeMessage({{"ok", true}, {"version", "0.1.0"}});
         } else if (type == QStringLiteral("add") || type == QStringLiteral("show") || type == QStringLiteral("formats")) {
             writeMessage(forward(msg));
-        } else if (type == QStringLiteral("prefetch") || type == QStringLiteral("smart")) {  // never start the app for these
+        } else if (type == QStringLiteral("prefetch") || type == QStringLiteral("smart") || type == QStringLiteral("status") ||
+                   type == QStringLiteral("pause") || type == QStringLiteral("resume") || type == QStringLiteral("remove") ||
+                   type == QStringLiteral("open")) {  // never start the engine for these: nothing to show without it
             writeMessage(forward(msg, false));
         } else {
             writeMessage({{"ok", false}, {"error", "unknown message type"}});

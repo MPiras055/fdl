@@ -29,12 +29,30 @@
   li small { color: var(--muted); }
   li button { border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 6px; padding: 3px 9px; cursor: pointer; }
   .muted { color: var(--muted); }
+  #panel h2 { display: flex; justify-content: space-between; align-items: center; }
+  #panel h2 a { color: var(--accent); text-transform: none; letter-spacing: 0; cursor: pointer; font-size: 12px; }
+  #dl { max-height: 260px; }
+  #dl li { display: block; padding: 8px 2px; }
+  .top { display: flex; align-items: center; gap: 6px; }
+  .top b { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .bar { height: 4px; background: var(--line); border-radius: 4px; margin: 6px 0 3px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); }
+  .bar.done i { background: #2e9d62; }
+  .bar.fail i { background: #d93a3a; }
+  .sub { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+  .ic { border: 0 !important; padding: 2px 6px !important; font-size: 13px; opacity: .75; }
+  .ic:hover { opacity: 1; }
 </style>
 </head>
 <body>
   <h1>fdl</h1>
   <button id="go">⬇ Download video on this page</button>
   <div id="status"></div>
+
+  <div id="panel" hidden>
+    <h2><span id="total">Downloads</span><a id="open">Open fdl</a></h2>
+    <ul id="dl"></ul>
+  </div>
 
   <div class="row">
     <div>Smart downloads<small>Repeat how you downloaded before; ask only when unsure</small></div>

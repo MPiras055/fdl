@@ -104,7 +104,7 @@ ProbeResult probe(const DownloadRequest& req, const std::string& userAgent, cons
     };
 
     ProbeCtx ctx;
-    long code = 0;
+    long code = 0, gcode = 0;
     CURLcode rc = runOnce(true, ctx, code);
     bool headOk = rc == CURLE_OK;
     if (headOk) {
@@ -120,7 +120,6 @@ ProbeResult probe(const DownloadRequest& req, const std::string& userAgent, cons
     if (http && headOk && r.size == 0) r.size = -1;  // dynamic pages often answer HEAD with length 0
     if (http && (!headOk || !r.resumable)) {
         ProbeCtx g;
-        long gcode = 0;
         CURLcode grc = runOnce(false, g, gcode);
         if (grc == CURLE_OK || grc == CURLE_WRITE_ERROR) {
             headOk = true;
@@ -148,6 +147,10 @@ ProbeResult probe(const DownloadRequest& req, const std::string& userAgent, cons
 
     if (!headOk) {
         r.error = errbuf[0] ? errbuf : curl_easy_strerror(rc);
+        // A busy server or a slow answer may be fine a moment later; a 404 will not.
+        auto busy = [](long c) { return c == 429 || c == 502 || c == 503 || c == 504; };
+        r.transient = busy(gcode) || (busy(code) && gcode == 0) || rc == CURLE_OPERATION_TIMEDOUT || rc == CURLE_GOT_NOTHING ||
+                      rc == CURLE_RECV_ERROR;
         return r;
     }
     if (r.effectiveUrl.empty()) r.effectiveUrl = req.url;

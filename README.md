@@ -32,7 +32,9 @@ nlohmann/json and Catch2 are fetched automatically if not installed.
 |--------------|----------------------------------------------------------------------|
 | `core/`      | `fdl_core` (no Qt): probe, segmentation, engine, settings, SQLite store |
 | `cli/`       | `fdl-cli URL [-n 16] [-o FILE] [-l 2m]` — Ctrl-C pauses, re-run resumes; `.m3u8` URLs download as HLS |
-| `gui/`       | `fdl-gui` — Qt6 main window, add/progress/settings dialogs, tray     |
+| `service/`   | `fdl_service` — the app without windows: decisions, habits, media jobs, the socket |
+| `daemon/`    | `fdl-daemon` — the engine as a background process; browser clicks need no window |
+| `gui/`       | `fdl-gui` — Qt6 window (a view of the daemon): list, details, dialogs |
 | `host/`      | `fdl-host` — native-messaging bridge from the browser to `fdl-gui`   |
 | `extension/` | MV3 WebExtension for Chrome/Chromium/Edge/Brave and Firefox ≥ 121    |
 | `packaging/` | `install.sh` (Linux/macOS), `install.ps1` (Windows), host manifests  |

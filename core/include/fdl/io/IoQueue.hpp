@@ -68,6 +68,7 @@ private:
         bool wasFull = false;
     };
     bool tryReserve(Lane lane, std::size_t len, bool force);
+    std::string takeBuffer(std::size_t len);  // under m_
     void push(Lane lane, Job&& j);
     void run();
 
@@ -77,6 +78,7 @@ private:
     std::condition_variable cv_;
     std::map<Lane, LaneState> lanes_;
     std::deque<Lane> ready_;  // lanes with work and no thread on them
+    std::vector<std::string> spare_;  // emptied write buffers, kept for reuse
     bool stop_ = false;
     std::vector<std::thread> threads_;
 };

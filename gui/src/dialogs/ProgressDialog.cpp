@@ -12,24 +12,29 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QProgressBar>
+#include <QScreen>
 #include <QPushButton>
-#include <QTableWidget>
+#include <QScrollArea>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 
 #include "fdl/gui/app/DownloadModel.hpp"
 #include "fdl/gui/app/Format.hpp"
+#include "fdl/gui/ui/ElidedLabel.hpp"
+#include "fdl/gui/ui/Theme.hpp"
 
 namespace fdl {
 
 namespace {
-enum Col { ColIndex, ColProgress, ColDone, ColSpeed, ColCount };
-constexpr int kMaxConnRows = 64;  // live connections are at most 32; never build more rows than that
-
 QLabel* addRow(QFormLayout* form, const QString& name) {
     auto* l = new QLabel;
     l->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    form->addRow(name, l);
+    return l;
+}
+ElidedLabel* addElidedRow(QFormLayout* form, const QString& name) {
+    auto* l = new ElidedLabel;
     form->addRow(name, l);
     return l;
 }
@@ -37,41 +42,46 @@ QLabel* addRow(QFormLayout* form, const QString& name) {
 
 // ---- SegmentBar ---------------------------------------------------------------------
 
-void SegmentBar::setInfo(std::int64_t size, const std::vector<Segment>& segs, const std::vector<ConnInfo>& conns) {
+void SegmentBar::setInfo(std::int64_t size, const std::vector<Segment>& segs, const std::vector<ConnInfo>& conns,
+                         const ConnColors& colors) {
     size_ = size;
     segs_ = segs;
     conns_ = conns;
+    colors_.resize(segs.size());
+    for (std::size_t k = 0; k < segs.size(); ++k) colors_[k] = colors.color(segs[k].start);
     update();
 }
 
 void SegmentBar::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
+    const Tokens& t = tokens();
     QRectF r = rect().adjusted(0.5, 0.5, -0.5, -0.5);
     QPainterPath clip;
     clip.addRoundedRect(r, 5, 5);
     p.setClipPath(clip);
-    p.fillRect(r, palette().alternateBase());
-    QColor receiving = palette().highlight().color();
-    QColor finished = receiving.darker(125);
+    p.fillRect(r, t.alt);
+    const QColor finished = withAlpha(t.accent, 0.6);
     if (size_ > 0) {
         double scale = r.width() / double(size_);
         for (std::size_t k = 0; k < segs_.size(); ++k) {
             const auto& s = segs_[k];
             double x = r.left() + double(s.start) * scale;
             double w = double(s.downloaded) * scale;
+            const bool live = k < conns_.size() && conns_[k].active;
+            const QColor col = k < colors_.size() && colors_[k].isValid() ? colors_[k] : t.accent;
             if (s.downloaded > 0)
-                p.fillRect(QRectF(x, r.top(), std::max(w, 1.0), r.height()), s.complete() ? finished : receiving);
-            if (k < conns_.size() && conns_[k].active) {  // write head of a live connection
-                p.setPen(QPen(palette().text().color(), 2));
+                p.fillRect(QRectF(x, r.top(), std::max(w, 1.0), r.height()), live ? col : finished);
+            if (live) {  // write head of a live connection, in its colour
+                p.setPen(QPen(withAlpha(col, 0.4), 6));
+                p.drawLine(QPointF(x + w, r.top() + 2), QPointF(x + w, r.bottom() - 2));
+                p.setPen(QPen(col.lighter(130), 2));
                 p.drawLine(QPointF(x + w, r.top() + 2), QPointF(x + w, r.bottom() - 2));
             }
         }
     }
     p.setClipping(false);
-    QColor edge = palette().mid().color();
-    edge.setAlpha(120);
-    p.setPen(edge);
+    p.setPen(t.border);
     p.drawRoundedRect(r, 5, 5);
 }
 
@@ -99,15 +109,15 @@ void SpeedGraph::paintEvent(QPaintEvent*) {
     QPainterPath clip;
     clip.addRoundedRect(r, 8, 8);
     p.setClipPath(clip);
-    p.fillRect(r, palette().base());
+    p.fillRect(r, tokens().base);
 
     // Scale to the recent peak (not the all-time one), with headroom for the labels.
     double top = 0;
     for (double v : samples_) top = std::max(top, v);
     top = std::max(top * 1.35, 1.0);
-    QColor bar = palette().highlight().color();
-    QColor grid = palette().mid().color();
-    grid.setAlpha(80);
+    QColor bar = tokens().dark ? tokens().accent.lighter(120) : tokens().accent;
+    QColor grid = tokens().border;
+    grid.setAlpha(140);
     p.setPen(grid);
     for (int k = 1; k < 4; ++k) p.drawLine(QPointF(r.left(), r.top() + r.height() * k / 4), QPointF(r.right(), r.top() + r.height() * k / 4));
 
@@ -128,12 +138,10 @@ void SpeedGraph::paintEvent(QPaintEvent*) {
     p.setFont(f);
     double cur = samples_.empty() ? 0 : samples_.back();
     auto label = [&](double v) { return v > 0 ? humanSpeed(v) : QStringLiteral("0 B/s"); };
-    p.setPen(palette().text().color());
+    p.setPen(tokens().text);
     p.drawText(r.adjusted(10, 6, -10, 0), Qt::AlignLeft | Qt::AlignTop,
                tr("Current  %1     Average  %2     Peak  %3").arg(label(cur), label(average(kSeconds)), label(peak_)));
-    QColor edge = palette().mid().color();
-    edge.setAlpha(120);
-    p.setPen(edge);
+    p.setPen(tokens().border);
     p.drawRoundedRect(r, 8, 8);
 }
 
@@ -160,12 +168,10 @@ ProgressDialog::ProgressDialog(DownloadId id, QWidget* parent) : QDialog(parent)
     setMinimumWidth(560);
     resize(640, 360);
 
-    title_ = new QLabel;
+    title_ = new ElidedLabel;
     title_->setProperty("heading", true);
-    title_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    status_ = new QLabel;
+    status_ = new ElidedLabel(Qt::ElideRight);
     status_->setProperty("muted", true);
-    status_->setWordWrap(true);
 
     overall_ = new QProgressBar;
     overall_->setRange(0, 1000);
@@ -185,29 +191,21 @@ ProgressDialog::ProgressDialog(DownloadId id, QWidget* parent) : QDialog(parent)
     details_ = new QWidget;
     auto* dform = new QFormLayout;
     dform->setContentsMargins(0, 0, 0, 0);
-    url_ = addRow(dform, tr("URL"));
-    url_->setWordWrap(true);
+    url_ = addElidedRow(dform, tr("URL"));
     resumable_ = addRow(dform, tr("Resumable"));
     bar_ = new SegmentBar;
-    table_ = new QTableWidget(0, ColCount);
-    table_->setHorizontalHeaderLabels({tr("#"), tr("Progress"), tr("Received"), tr("Speed")});
-    auto* hh = table_->horizontalHeader();
-    hh->setSectionResizeMode(QHeaderView::Fixed);  // never "ResizeToContents": that re-measures every row on every update
-    hh->setSectionResizeMode(ColProgress, QHeaderView::Stretch);
-    table_->setColumnWidth(ColIndex, 50);
-    table_->setColumnWidth(ColDone, 110);
-    table_->setColumnWidth(ColSpeed, 110);
-    table_->verticalHeader()->hide();
-    table_->verticalHeader()->setDefaultSectionSize(26);
-    table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table_->setSelectionMode(QAbstractItemView::NoSelection);
-    table_->setShowGrid(false);
-    table_->setMinimumHeight(120);
+    table_ = new ConnectionList;
+    auto* scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidget(table_);
+    scroll->setMinimumHeight(220);
+    scroll->setStyleSheet(QStringLiteral("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }"));
     auto* dl = new QVBoxLayout(details_);
     dl->setContentsMargins(0, 4, 0, 0);
     dl->addLayout(dform);
     dl->addWidget(bar_);
-    dl->addWidget(table_, 1);
+    dl->addWidget(scroll, 1);
     details_->hide();
 
     // Extraction phase.
@@ -216,12 +214,11 @@ ProgressDialog::ProgressDialog(DownloadId id, QWidget* parent) : QDialog(parent)
     extractBar_ = new QProgressBar;
     extractBar_->setRange(0, 1000);
     xf->addRow(extractBar_);
-    extractFile_ = addRow(xf, tr("Current file:"));
+    extractFile_ = addElidedRow(xf, tr("Current file:"));
     extractFiles_ = addRow(xf, tr("Files:"));
     extractThreads_ = addRow(xf, tr("Threads:"));
     extractSpeed_ = addRow(xf, tr("Speed:"));
-    extractDest_ = addRow(xf, tr("Destination:"));
-    extractDest_->setWordWrap(true);
+    extractDest_ = addElidedRow(xf, tr("Destination:"));
     extractBox_->hide();
 
     detailsBtn_ = new QPushButton(tr("Details ▾"));
@@ -248,7 +245,8 @@ ProgressDialog::ProgressDialog(DownloadId id, QWidget* parent) : QDialog(parent)
         detailsBtn_->setText(show ? tr("Details ▴") : tr("Details ▾"));
         if (show) refresh();
         QTimer::singleShot(0, this, [this, show] {
-            if (show) resize(width(), std::max(height(), 560));
+            const int room = screen() ? screen()->availableSize().height() - 80 : 700;  // never taller than the screen
+            if (show) resize(width(), std::min(std::max(height(), 660), std::max(room, 300)));
             else resize(width(), minimumSizeHint().height());
         });
     });
@@ -313,8 +311,7 @@ void ProgressDialog::refresh() {
     QString name = QString::fromStdString(i.fileName);
     setWindowTitle(i.state == State::Extracting ? tr("Extracting %1").arg(name)
                                                 : QStringLiteral("%1%  %2").arg(frac * 100, 0, 'f', 0).arg(name));
-    title_->setText(QFontMetrics(title_->font()).elidedText(name.isEmpty() ? QString::fromStdString(i.url) : name,
-                                                            Qt::ElideMiddle, width() - 60));
+    title_->setText(name.isEmpty() ? QString::fromStdString(i.url) : name);
     QString status = i.state == State::Failed ? stateText(i.state) + ": " + QString::fromStdString(i.error) : stateText(i.state);
     if (!i.note.empty() && i.state != State::Failed) status += QStringLiteral(" — ") + QString::fromStdString(i.note);
     status_->setText(status);
@@ -341,37 +338,11 @@ void ProgressDialog::refresh() {
     if (details_->isVisible()) {
         url_->setText(QString::fromStdString(i.url));
         resumable_->setText(i.state == State::Probing ? QString() : i.resumable ? tr("Yes") : tr("No"));
-        bar_->setInfo(i.size, i.segments, i.conns);
-        refreshConnections(i);
+        colors_.update(i);
+        bar_->setInfo(i.size, i.segments, i.conns, colors_);
+        table_->setInfo(i, colors_);
     }
     refreshExtraction(i);
-}
-
-void ProgressDialog::refreshConnections(const DownloadInfo& i) {
-    // Only what is happening now: a big file has thousands of finished/waiting segments
-    // and a row for each would make every refresh cost more than the download itself.
-    std::vector<std::size_t> rows;
-    for (std::size_t k = 0; k < i.segments.size() && rows.size() < kMaxConnRows; ++k)
-        if (k < i.conns.size() && (i.conns[k].active || i.conns[k].retries > 0)) rows.push_back(k);
-    table_->setUpdatesEnabled(false);
-    table_->setRowCount(int(rows.size()));
-    for (int r = 0; r < int(rows.size()); ++r) {
-        std::size_t k = rows[r];
-        const Segment& s = i.segments[k];
-        const ConnInfo& c = i.conns[k];
-        auto cell = [&](int col) {
-            auto* item = table_->item(r, col);
-            if (!item) table_->setItem(r, col, item = new QTableWidgetItem);
-            return item;
-        };
-        double frac = s.length() > 0 ? double(s.downloaded) / double(s.length()) : 0;
-        cell(ColIndex)->setText(QString::number(k + 1));
-        cell(ColProgress)->setText(c.active ? QStringLiteral("%1%").arg(frac * 100, 0, 'f', 1)
-                                            : tr("Retrying (%1)").arg(c.retries));
-        cell(ColDone)->setText(humanSize(double(s.downloaded)));
-        cell(ColSpeed)->setText(c.active ? humanSpeed(c.speed) : QString());
-    }
-    table_->setUpdatesEnabled(true);
 }
 
 void ProgressDialog::refreshExtraction(const DownloadInfo& i) {

@@ -1,7 +1,9 @@
 #include "fdl/engine/SegmentedTransfer.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
+#include <thread>
 
 #include "fdl/engine/TaskEvents.hpp"
 #include "fdl/engine/WorkerPool.hpp"
@@ -29,6 +31,11 @@ void SegmentedTransfer::begin() {
     ctx_.probes.submit([req = task_.req, ua = ctx_.settings.userAgent, px = ctx_.settings.proxy, id = task_.req.id,
                         gen = task_.generation, &events = ctx_.events](const std::stop_token& stop) {
         auto result = probe(req, ua, px, stop);
+        // A busy server (503) or a slow answer: try again shortly instead of failing the download.
+        for (int attempt = 1; !result.ok && result.transient && attempt <= 3 && !stop.stop_requested(); ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(400 * attempt));
+            result = probe(req, ua, px, stop);
+        }
         if (stop.stop_requested()) return;
         events.deliver(id, gen, [result = std::move(result)](Task& t) {
             std::get<SegmentedTransfer>(*t.transfer).onProbed(result);
@@ -51,14 +58,11 @@ bool SegmentedTransfer::loadResume(const ProbeResult& p) {
         if (!etag.empty() && !p.etag.empty() && etag != p.etag) return false;  // the file changed
         if (!lm.empty() && !p.lastModified.empty() && lm != p.lastModified) return false;
         std::vector<Segment> segs;
-        for (const auto& s : j->at("segments")) {
-            Segment seg{s.at(0).get<std::int64_t>(), s.at(1).get<std::int64_t>(), s.at(2).get<std::int64_t>()};
-            if (seg.start < 0 || seg.end >= p.size || seg.downloaded < 0 || seg.downloaded > seg.length()) return false;
-            segs.push_back(seg);
-        }
-        if (segs.empty()) return false;
-        segs_ = std::move(segs);
-        return true;
+        const auto& rec = j->at("segments");
+        segs.reserve(rec.size());
+        for (const auto& s : rec)
+            segs.push_back({s.at(0).get<std::int64_t>(), s.at(1).get<std::int64_t>(), s.at(2).get<std::int64_t>()});
+        return table_.assign(std::move(segs), p.size);  // false unless they tile the file exactly
     } catch (const std::exception&) {
         return false;
     }
@@ -80,8 +84,10 @@ void SegmentedTransfer::prepare(const ProbeResult& p) {
             task_.prepared = true;
             return ctx_.events.completedEmpty(task_);
         }
-        segs_ = p.resumable && p.size > 0 ? splitInitial(p.size, task_.maxConns, kMinSegment)
-                                          : std::vector<Segment>{Segment{0, p.size > 0 ? p.size - 1 : -1, 0}};
+        if (p.resumable && p.size > 0)
+            table_.assign(splitInitial(p.size, task_.maxConns, kMinSegment), p.size);
+        else
+            table_.assignWhole(p.size);
     }
     // Remember the resolved name so a restart finds the sidecar again.
     task_.req.dir = task_.paths.final.parent_path().string();
@@ -100,57 +106,59 @@ void SegmentedTransfer::prepare(const ProbeResult& p) {
             return ctx_.events.failed(task_, "cannot reserve " + std::to_string(p.size) + " bytes: " + err);
         }
     }
-    reqs_.clear();
-    retries_.clear();
-    retryAt_.clear();
-    meters_.clear();
-    resizeSlots();
+    // Room for every connection to hold a segment and one to wait beside it: splits then
+    // never reallocate.
+    const std::size_t room = 2 * static_cast<std::size_t>(std::max(task_.maxConns, 1)) + 2;
+    table_.reserve(room);
+    conns_.clear();
+    conns_.reserve(room);
+    conns_.resize(table_.size());
     task_.prepared = true;
     ctx_.events.prepared(task_);
 }
 
 // ---- downloading ---------------------------------------------------------------------------
 
-void SegmentedTransfer::resizeSlots() {
-    reqs_.resize(segs_.size(), nullptr);
-    retries_.resize(segs_.size(), 0);
-    retryAt_.resize(segs_.size(), Clock::time_point{});
-    meters_.resize(segs_.size(), SpeedMeter(std::chrono::seconds(3)));
+void SegmentedTransfer::reindex(std::size_t from) {
+    for (std::size_t k = from; k < conns_.size(); ++k)
+        if (conns_[k].req) conns_[k].req->slot = k;
 }
 
-bool SegmentedTransfer::allComplete() const {
-    return !segs_.empty() && std::all_of(segs_.begin(), segs_.end(), [](const Segment& s) { return s.complete(); });
+// Finished segments that sit side by side and have no request become one.
+void SegmentedTransfer::compact() {
+    bool merged = false;
+    for (std::size_t i = 0; i + 1 < conns_.size();) {
+        if (!conns_[i].req && !conns_[i + 1].req && table_.mergeNext(i)) {
+            conns_.erase(conns_.begin() + static_cast<std::ptrdiff_t>(i) + 1);
+            merged = true;
+        } else {
+            ++i;
+        }
+    }
+    if (merged) reindex(0);
 }
 
 // Starts requests on idle segments, then splits the largest active segment for free slots.
 void SegmentedTransfer::fill() {
     if (task_.state != State::Downloading) return;
-    if (allComplete()) return ctx_.events.transferred(task_);
+    if (table_.allComplete()) return ctx_.events.transferred(task_);
+    compact();
     auto now = Clock::now();
     int active = activeRequests();
     bool parallel = info_.resumable && info_.size > 0;
     int limit = parallel ? task_.allowedConnections() : 1;
-    for (std::size_t i = 0; i < segs_.size() && active < limit; ++i) {
-        if (reqs_[i] || segs_[i].complete() || now < retryAt_[i]) continue;
+    for (std::size_t i = 0; i < conns_.size() && active < limit; ++i) {
+        if (conns_[i].req || table_.complete(i) || now < conns_[i].retryAt) continue;
         if (!startRequest(i)) return;
         ++active;
     }
     while (parallel && active < limit) {
         // Only segments that are being downloaded are split; idle ones get a request above.
-        std::vector<Segment> live;
-        std::vector<std::size_t> map;
-        for (std::size_t i = 0; i < segs_.size(); ++i)
-            if (reqs_[i]) {
-                live.push_back(segs_[i]);
-                map.push_back(i);
-            }
-        std::size_t which = 0;
-        auto tail = splitLargest(live, kMinSegment, &which);
+        auto tail = table_.splitLargest(kMinSegment, [&](std::size_t i) { return conns_[i].req != nullptr; });
         if (!tail) break;
-        segs_[map[which]].end = live[which].end;
-        segs_.push_back(*tail);
-        resizeSlots();
-        if (!startRequest(segs_.size() - 1)) return;
+        conns_.insert(conns_.begin() + static_cast<std::ptrdiff_t>(*tail), Conn{});
+        reindex(*tail + 1);
+        if (!startRequest(*tail)) return;
         ++active;
         task_.dirty = true;
     }
@@ -158,67 +166,65 @@ void SegmentedTransfer::fill() {
 
 bool SegmentedTransfer::startRequest(std::size_t i) {
     Request* r = pool().create(task_, i, info_.effectiveUrl, ctx_.settings.userAgent, ctx_.settings.proxy);
-    const Segment& s = segs_[i];
     if (info_.resumable) {
-        std::int64_t end = s.end;
-        if (task_.req.maxRequestSize > 0 && end >= 0) end = std::min(end, s.offset() + task_.req.maxRequestSize - 1);
-        pool().setRange(*r, s.offset(), end);
+        std::int64_t end = table_.end(i);
+        if (task_.req.maxRequestSize > 0 && end >= 0) end = std::min(end, table_.pos(i) + task_.req.maxRequestSize - 1);
+        pool().setRange(*r, table_.pos(i), end);
     } else {
-        segs_[i].downloaded = 0;  // no ranges: always from the start
+        table_.rewind(i);  // no ranges: always from the start
     }
-    reqs_[i] = r;
+    conns_[i].req = r;
     if (pool().start(r)) return true;
-    reqs_[i] = nullptr;
+    conns_[i].req = nullptr;
     stop();
     ctx_.events.failed(task_, "cannot start transfer");
     return false;
 }
 
 std::size_t SegmentedTransfer::onData(Request& r, const char* data, std::size_t len) {
+    const std::size_t i = r.slot;
     if (!r.statusChecked) {
         r.statusChecked = true;
         // A 200 to a ranged request means the body starts at byte 0, not at our offset.
-        if (http_ && info_.resumable && r.responseCode() != 206 && segs_[r.slot].offset() > 0) {
+        if (http_ && info_.resumable && r.responseCode() != 206 && table_.pos(i) > 0) {
             r.rangeRejected = true;
             return 0;
         }
     }
-    Segment& s = segs_[r.slot];
     std::size_t take = len;
-    if (s.end >= 0) {
-        std::int64_t avail = s.end - s.offset() + 1;
+    if (table_.end(i) >= 0) {
+        std::int64_t avail = table_.remaining(i);
         if (avail <= 0) return 0;  // the segment was shortened by a split: stop here
         take = static_cast<std::size_t>(std::min<std::int64_t>(avail, static_cast<std::int64_t>(len)));
     }
-    if (!task_.lane.write(s.offset(), data, take)) {  // disk lane full (slow disk)
+    if (!task_.lane.write(table_.pos(i), data, take)) {  // disk lane full (slow disk)
         pool().pauseForDisk(r);
         return CURL_WRITEFUNC_PAUSE;  // re-delivered once it drained
     }
-    s.downloaded += static_cast<std::int64_t>(take);
+    table_.advance(i, static_cast<std::int64_t>(take));
     return take == len ? len : 0;
 }
 
 void SegmentedTransfer::onDone(Request& r, CURLcode rc) {
     std::size_t i = r.slot;
-    Segment& s = segs_[i];
     std::string err = r.errorText(rc);
     bool rangeRejected = r.rangeRejected;
     long httpCode = r.responseCode();
     std::int64_t requestEnd = r.requestEnd;
-    reqs_[i] = nullptr;
+    conns_[i].req = nullptr;
     pool().release(&r);
     task_.dirty = true;
 
-    if (s.end < 0 && rc == CURLE_OK) {  // unknown size: EOF marks the end
-        s.end = s.offset() - 1;
-        info_.size = s.downloaded;
+    if (table_.end(i) < 0 && rc == CURLE_OK) {  // unknown size: EOF marks the end
+        table_.closeAtPos(i);
+        info_.size = table_.downloaded();
     }
-    if (s.complete()) {  // (also: stopped at a split)
-        retries_[i] = 0;
+    if (table_.complete(i)) {  // (also: stopped at a split)
+        conns_[i].retries = 0;
         return fill();
     }
-    if (rc == CURLE_OK && requestEnd >= 0 && s.offset() > requestEnd) {
-        retries_[i] = 0;
+    if (rc == CURLE_OK && requestEnd >= 0 && table_.pos(i) > requestEnd) {
+        conns_[i].retries = 0;
         return fill();  // a maxRequestSize chunk is done: the next request continues the segment
     }
     Failure kind = classifyFailure(httpCode, rc);
@@ -227,62 +233,54 @@ void SegmentedTransfer::onDone(Request& r, CURLcode rc) {
         // The server stopped honouring ranges: start over with one connection.
         stop();
         info_.resumable = false;
-        segs_ = {Segment{0, info_.size > 0 ? info_.size - 1 : -1, 0}};
-        reqs_.assign(1, nullptr);
-        retries_.assign(1, 0);
-        retryAt_.assign(1, Clock::time_point{});
-        meters_.clear();
-        resizeSlots();
+        table_.assignWhole(info_.size);
+        conns_.clear();
+        conns_.resize(1);
         return fill();
     }
     if (kind == Failure::Pushback) ++task_.ctlErrors;  // the controller sheds connections
-    if (++retries_[i] > retryLimit(httpCode)) return ctx_.events.failed(task_, err);
-    retryAt_[i] = Clock::now() + retryDelay(retries_[i]);
+    if (++conns_[i].retries > retryLimit(httpCode)) return ctx_.events.failed(task_, err);
+    conns_[i].retryAt = Clock::now() + retryDelay(conns_[i].retries);
     if (!info_.resumable) {
         stop();
-        s.downloaded = 0;
+        table_.rewind(i);
     }
 }
 
 void SegmentedTransfer::sample(Clock::time_point now) {
-    for (std::size_t k = 0; k < segs_.size(); ++k) meters_[k].sample(segs_[k].downloaded, now);
+    for (std::size_t k = 0; k < conns_.size(); ++k) conns_[k].meter.sample(table_.pos(k), now);
 }
 
 void SegmentedTransfer::resetMeters() {
-    for (auto& m : meters_) m.reset();
+    for (auto& c : conns_) c.meter.reset();
 }
 
 void SegmentedTransfer::clearRetries() {
-    std::fill(retries_.begin(), retries_.end(), 0);
-    std::fill(retryAt_.begin(), retryAt_.end(), Clock::time_point{});
+    for (auto& c : conns_) {
+        c.retries = 0;
+        c.retryAt = {};
+    }
 }
 
 void SegmentedTransfer::stop() {
-    for (auto& r : reqs_) {
-        if (r) pool().release(r);
-        r = nullptr;
+    for (auto& c : conns_) {
+        if (c.req) pool().release(c.req);
+        c.req = nullptr;
     }
 }
 
 void SegmentedTransfer::forget() {
     stop();
-    segs_.clear();
-    reqs_.clear();
-    retries_.clear();
-    retryAt_.clear();
-    meters_.clear();
+    table_.clear();
+    conns_.clear();
 }
 
 // ---- reporting -----------------------------------------------------------------------------
 
-std::int64_t SegmentedTransfer::downloaded() const {
-    std::int64_t n = 0;
-    for (const auto& s : segs_) n += s.downloaded;
-    return n;
-}
+std::int64_t SegmentedTransfer::downloaded() const { return table_.downloaded(); }
 
 int SegmentedTransfer::activeRequests() const {
-    return static_cast<int>(std::count_if(reqs_.begin(), reqs_.end(), [](Request* r) { return r; }));
+    return static_cast<int>(std::count_if(conns_.begin(), conns_.end(), [](const Conn& c) { return c.req; }));
 }
 
 void SegmentedTransfer::describe(DownloadInfo& i) const {
@@ -291,18 +289,23 @@ void SegmentedTransfer::describe(DownloadInfo& i) const {
     bool parallel = info_.resumable && info_.size > 0;
     i.maxConnections = parallel ? task_.maxConns : 1;
     i.targetConnections = parallel ? task_.allowedConnections() : 1;
-    i.segments = segs_;
-    i.conns.resize(segs_.size());
-    for (std::size_t k = 0; k < segs_.size() && k < reqs_.size(); ++k) {
-        i.conns[k].active = reqs_[k] != nullptr;
-        i.conns[k].speed = reqs_[k] && task_.state == State::Downloading ? meters_[k].bytesPerSecond() : 0;
-        i.conns[k].retries = retries_[k];
+    table_.snapshot(i.segments);
+    i.conns.resize(conns_.size());
+    for (std::size_t k = 0; k < conns_.size(); ++k) {
+        const Conn& c = conns_[k];
+        i.conns[k].active = c.req != nullptr;
+        i.conns[k].speed = c.req && task_.state == State::Downloading ? c.meter.bytesPerSecond() : 0;
+        i.conns[k].retries = c.retries;
     }
 }
 
 nlohmann::json SegmentedTransfer::resumeRecord() const {
     auto segs = nlohmann::json::array();
-    for (const auto& s : segs_) segs.push_back({s.start, s.end, s.downloaded});
+    std::int64_t start = 0;
+    for (std::size_t k = 0; k < table_.size(); ++k) {
+        segs.push_back({start, table_.end(k), table_.pos(k) - start});
+        start = table_.end(k) + 1;
+    }
     return {{"effectiveUrl", info_.effectiveUrl}, {"size", info_.size}, {"etag", info_.etag},
             {"lastModified", info_.lastModified}, {"resumable", true},  {"segments", segs}};
 }

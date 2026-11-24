@@ -43,17 +43,20 @@ private:
     void prepare(const ProbeResult& p);
     bool loadResume(const ProbeResult& p);
     bool startRequest(std::size_t i);
-    void resizeSlots();  // keeps the per-segment vectors as long as segs_
-    bool allComplete() const;
+    void compact();                       // merges finished neighbours; keeps the table small
+    void reindex(std::size_t from);       // tells live requests which slot they are after a shift
 
     ProbeResult info_;
     bool http_ = true;
-    std::vector<Segment> segs_;
-    // per segment:
-    std::vector<Request*> reqs_;  // nullptr when idle
-    std::vector<int> retries_;
-    std::vector<Clock::time_point> retryAt_;
-    std::vector<SpeedMeter> meters_;  // per-connection speed
+    // The segments, and beside them (same index) what runs on each.
+    struct Conn {
+        Request* req = nullptr;  // nullptr when idle
+        Clock::time_point retryAt{};
+        int retries = 0;
+        SpeedMeter meter{std::chrono::seconds(3)};  // this connection's speed
+    };
+    SegmentTable table_;
+    std::vector<Conn> conns_;
 };
 
 }  // namespace fdl

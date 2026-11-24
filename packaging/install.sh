@@ -56,7 +56,7 @@ declare -A flatpak_cfg=(
 )
 
 if [[ $uninstall == 1 ]]; then
-  rm -fv "$bindir/fdl-gui" "$bindir/fdl-host" "$bindir/fdl-cli" \
+  rm -fv "$bindir/fdl-gui" "$bindir/fdl-daemon" "$bindir/fdl-host" "$bindir/fdl-cli" \
          "$HOME/.local/share/applications/fdl.desktop"
   for d in "${chrome_dirs[@]}" "${firefox_dirs[@]}"; do rm -fv "$d/com.fdl.host.json"; done
   for app in "${!flatpak_cfg[@]}"; do
@@ -76,7 +76,7 @@ if [[ "$build_type" == Debug && $allow_debug == 0 ]]; then
   exit 1
 fi
 
-for b in fdl-gui fdl-host fdl-cli; do
+for b in fdl-gui fdl-daemon fdl-host fdl-cli; do
   src="$(find "$build" -type f -name "$b" -perm -u+x | head -n1)"
   [[ -n "$src" ]] || { echo "missing $b in $build - build first: cmake -B build -G Ninja && cmake --build build" >&2; exit 1; }
   install -Dm755 "$src" "$bindir/$b"

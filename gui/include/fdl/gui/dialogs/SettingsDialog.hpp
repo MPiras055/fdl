@@ -32,6 +32,7 @@ private:
     QTimeEdit *start_, *stop_;
     QCheckBox* smart_;
     QComboBox* theme_;
+    QComboBox* accent_;
     bool forgetHabits_ = false;
     QTableWidget* cats_;
 };

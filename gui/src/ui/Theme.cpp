@@ -11,52 +11,89 @@ namespace fdl {
 
 namespace {
 
-struct Colors {
-    QColor window, base, alt, side, text, muted, border, button, accent, accentText, hover, danger;
+Tokens g_tokens;
+
+struct AccentDef {
+    const char *name, *darkText, *darkSolid, *darkOn, *lightText, *lightSolid, *lightOn;
+};
+constexpr AccentDef kAccents[] = {
+    {"blue", "#6ea4ff", "#3f7cf0", "#ffffff", "#2f6fed", "#2f6fed", "#ffffff"},
+    {"violet", "#8e8cff", "#6461f2", "#ffffff", "#4f4be0", "#5653ea", "#ffffff"},
+    {"cyan", "#4fd3ee", "#36c5e6", "#03141b", "#0a7899", "#0b7fa0", "#ffffff"},
+    {"emerald", "#46d99c", "#2fc489", "#04150e", "#087f53", "#087f53", "#ffffff"},
+    {"amber", "#f5bd55", "#f2b54a", "#1a1203", "#a35f00", "#a86200", "#ffffff"},
+    {"rose", "#ff8aa5", "#d03a64", "#ffffff", "#c42d58", "#cf3760", "#ffffff"},
+    {"graphite", "#d6d9e2", "#e6e8ee", "#111318", "#2b2f38", "#1f2229", "#ffffff"},
 };
 
-Colors colors(bool dark) {
-    Colors c;
-    c.accent = QColor(dark ? "#4c8dff" : "#2f6fed");
-    c.accentText = QColor("#ffffff");
-    c.danger = QColor(dark ? "#ff6b6b" : "#d93a3a");
+Tokens makeTokens(bool dark, const QString& accent) {
+    Tokens t;
+    t.dark = dark;
+    const AccentDef* def = &kAccents[0];
+    for (const auto& a : kAccents)
+        if (accent == QLatin1String(a.name)) def = &a;
     if (dark) {
-        c.window = "#101216";
-        c.base = "#1e222a";
-        c.alt = "#2a2f39";
-        c.side = "#171a20";
-        c.text = "#e8eaee";
-        c.muted = "#98a1b0";
-        c.border = "#3a414e";
-        c.button = "#2a2f39";
-        c.hover = "#353b48";
+        t.window = "#0b0c10";
+        t.side = "#101218";
+        t.base = "#161821";
+        t.alt = "#1d2029";
+        t.hover = "#232733";
+        t.border = "#272b37";
+        t.text = "#eceef4";
+        t.muted = "#a3a7b5";
+        t.accent = def->darkSolid;  // fills (buttons, bars)
+        t.accentText = def->darkOn;
+        t.success = "#3dd68c";
+        t.warning = "#f5b544";
+        t.danger = "#ff6b6b";
+        t.info = "#5cc8f0";
+        t.neutral = "#8a8fa0";
+        const char* sp[] = {"#8b7bff", "#6a8cff", "#46a8ff", "#2fcbe6", "#2ed3a9", "#7ad66a", "#f2c14e", "#ff7f8f"};
+        for (int i = 0; i < 8; ++i) t.spectrum[i] = sp[i];
+        t.accentSoft = withAlpha(QColor(def->darkText), 0.16);
     } else {
-        c.window = "#e4e7ed";
-        c.base = "#ffffff";
-        c.alt = "#eceff4";
-        c.side = "#d9dde6";
-        c.text = "#1b1e24";
-        c.muted = "#616978";
-        c.border = "#c3c9d6";
-        c.button = "#ffffff";
-        c.hover = "#dde2ec";
+        t.window = "#e8eaf0";
+        t.side = "#f2f3f8";
+        t.base = "#ffffff";
+        t.alt = "#eef0f5";
+        t.hover = "#e4e7ef";
+        t.border = "#d2d6e0";
+        t.text = "#111318";
+        t.muted = "#4a4f5c";
+        t.accent = def->lightSolid;
+        t.accentText = def->lightOn;
+        t.success = "#0a7d50";
+        t.warning = "#9a5800";
+        t.danger = "#c42f35";
+        t.info = "#0a70a0";
+        t.neutral = "#646979";
+        const char* sp[] = {"#6d5ae6", "#4b6fe6", "#2b86e0", "#0f9ab8", "#14a082", "#4fa83e", "#c9951a", "#e0506a"};
+        for (int i = 0; i < 8; ++i) t.spectrum[i] = sp[i];
+        t.accentSoft = withAlpha(QColor(def->lightText), 0.12);
     }
-    return c;
+    return t;
 }
 
-QString styleSheet(const Colors& c) {
+QString styleSheet(const Tokens& c) {
     auto n = [](const QColor& col) { return col.name(); };
-    QColor soft = c.accent;
-    soft.setAlpha(46);
-    QString selected = QStringLiteral("rgba(%1,%2,%3,%4)").arg(soft.red()).arg(soft.green()).arg(soft.blue()).arg(soft.alpha());
+    auto rgba = [](const QColor& col) {
+        return QStringLiteral("rgba(%1,%2,%3,%4)").arg(col.red()).arg(col.green()).arg(col.blue()).arg(col.alpha());
+    };
+    // The accent as text (selected items, links) must read on its own soft background.
+    QColor accentFg = c.dark ? c.accent.lighter(135) : c.accent;
     return QStringLiteral(R"(
 * { outline: 0; }
 QMainWindow, QDialog { background: %1; }
-QWidget#header { background: %2; border-bottom: 1px solid %6; }
-QSplitter::handle { background: %6; width: 1px; }
+QWidget#header { background: %1; }
+QWidget#sidebarPane { background: %12; border-right: 1px solid %6; }
+QSplitter::handle:vertical { height: 7px; background: transparent; border-top: 1px solid %6; }
+QSplitter::handle:vertical:hover { background: %9; }
+QSplitter::handle:horizontal { background: %6; width: 1px; }
 QLabel { background: transparent; }
-QLabel[heading="true"] { font-size: 19px; font-weight: 700; }
+QLabel[heading="true"] { font-size: 20px; font-weight: 700; }
+QLabel[brand="true"] { font-size: 17px; font-weight: 800; letter-spacing: 1px; }
 QLabel[muted="true"] { color: %5; }
+QLabel[section="true"] { color: %5; font-size: 11px; font-weight: 700; letter-spacing: 1px; padding: 12px 14px 4px 14px; }
 QLabel[statValue="true"] { font-size: 15px; font-weight: 600; }
 QWidget[card="true"] { background: %2; border: 1px solid %6; border-radius: 10px; }
 QWidget[card="true"] QLabel { background: transparent; border: 0; }
@@ -70,20 +107,25 @@ QPushButton:flat:hover { background: %9; }
 QPushButton[primary="true"] { background: %8; color: %10; border: 1px solid %8; font-weight: 600; }
 QPushButton[primary="true"]:hover { background: %8; }
 QPushButton[primary="true"]:disabled { background: %3; color: %5; border-color: %6; }
-QPushButton#add { padding: 11px 24px; font-size: 14px; }
-QPushButton#smart { padding: 11px 20px; font-size: 14px; font-weight: 600; }
-QPushButton#smart:checked { background: %8; color: %10; border-color: %8; }
+QPushButton#add { padding: 10px 22px; font-size: 14px; }
+QPushButton#smart { padding: 10px 18px; font-size: 13px; font-weight: 600; border-radius: 18px; }
+QPushButton#smart:checked { background: %11; color: %13; border-color: %8; }
+QPushButton[chip="true"] { background: transparent; border: 1px solid transparent; border-radius: 14px; padding: 5px 12px; color: %5; font-weight: 600; }
+QPushButton[chip="true"]:hover { background: %9; }
+QPushButton[chip="true"]:checked { background: %11; color: %13; border-color: %8; }
 QToolButton#tool { padding: 6px 12px; border-color: transparent; background: transparent; }
 QToolButton#tool:hover { background: %9; }
 QToolButton#tool:disabled { background: transparent; }
 QToolButton::menu-indicator { image: none; width: 0; }
+QToolButton#footerButton { background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 7px 10px; color: %5; font-weight: 600; text-align: left; }
+QToolButton#footerButton:hover { background: %9; color: %4; }
 
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTimeEdit, QPlainTextEdit {
   background: %2; color: %4; border: 1px solid %6; border-radius: 8px; padding: 6px 10px;
   selection-background-color: %8; selection-color: %10; }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QTimeEdit:focus { border-color: %8; }
-QLineEdit#search { border-radius: 18px; padding: 7px 14px; background: %3; border-color: transparent; }
-QLineEdit#search:focus { border-color: %8; background: %2; }
+QLineEdit#search { border-radius: 18px; padding: 8px 16px; background: %2; border-color: %6; }
+QLineEdit#search:focus { border-color: %8; }
 QComboBox::drop-down { border: 0; width: 22px; }
 QComboBox QAbstractItemView { background: %2; border: 1px solid %6; border-radius: 8px; selection-background-color: %11; selection-color: %4; padding: 4px; }
 QCheckBox { spacing: 8px; background: transparent; }
@@ -91,12 +133,12 @@ QCheckBox { spacing: 8px; background: transparent; }
 QProgressBar { background: %3; border: 0; border-radius: 6px; text-align: center; color: %4; min-height: 14px; }
 QProgressBar::chunk { background: %8; border-radius: 6px; }
 
-QTreeWidget#sidebar, QListWidget#sidebar { background: %12; border: 0; border-right: 1px solid %6; padding: 10px 6px; }
-QTreeWidget#sidebar::item { padding: 8px 10px; border-radius: 8px; margin: 1px 4px; }
+QTreeWidget#sidebar, QListWidget#sidebar { background: transparent; border: 0; padding: 2px 8px; }
+QTreeWidget#sidebar::item { padding: 0 6px; border-radius: 8px; margin: 1px 0; }
 QTreeWidget#sidebar::item:hover { background: %9; }
-QTreeWidget#sidebar::item:selected { background: %8; color: %10; font-weight: 600; }
+QTreeWidget#sidebar::item:selected { background: %11; color: %13; font-weight: 600; }
 QTreeWidget#sidebar::branch, QTreeWidget#sidebar::branch:selected, QTreeWidget#sidebar::branch:hover { background: transparent; image: none; border-image: none; width: 2px; }
-QListView#downloads { background: transparent; border: 0; padding: 6px 10px; }
+QListView#downloads { background: transparent; border: 0; padding: 4px 14px; }
 
 QListWidget { background: %2; border: 1px solid %6; border-radius: 8px; padding: 4px; }
 QListWidget::item { padding: 4px 6px; border-radius: 6px; }
@@ -106,10 +148,13 @@ QHeaderView::section { background: %3; color: %5; border: 0; border-bottom: 1px 
 QGroupBox { border: 1px solid %6; border-radius: 10px; margin-top: 14px; padding: 12px; background: %2; }
 QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; color: %5; }
 
+QTabBar { qproperty-drawBase: 0; }
 QTabWidget::pane { border: 1px solid %6; border-radius: 10px; background: %2; top: -1px; }
 QTabBar::tab { background: transparent; color: %5; padding: 8px 16px; margin-right: 2px; border-radius: 8px; }
 QTabBar::tab:selected { color: %4; background: %11; font-weight: 600; }
 QTabBar::tab:hover:!selected { background: %9; }
+QTabWidget#detailTabs::pane { border: 0; border-top: 1px solid %6; border-radius: 0; background: %1; top: 0; }
+QTabWidget#detailTabs > QTabBar::tab { padding: 6px 14px; margin: 4px 2px 4px 0; }
 
 QMenu { background: %2; border: 1px solid %6; border-radius: 10px; padding: 6px; }
 QMenu::item { padding: 7px 22px; border-radius: 6px; }
@@ -117,8 +162,9 @@ QMenu::item:selected { background: %11; color: %4; }
 QMenu::separator { height: 1px; background: %6; margin: 5px 8px; }
 QToolTip { background: %2; color: %4; border: 1px solid %6; padding: 5px 8px; }
 
-QStatusBar { background: %2; color: %5; border-top: 1px solid %6; }
+QStatusBar { background: %12; color: %5; border-top: 1px solid %6; }
 QStatusBar::item { border: 0; }
+QLabel[pill="true"] { border: 1px solid %6; border-radius: 9px; padding: 1px 9px; color: %5; }
 
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar::handle:vertical { background: %6; border-radius: 4px; min-height: 36px; }
@@ -129,8 +175,8 @@ QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 )")
         .arg(n(c.window), n(c.base), n(c.alt), n(c.text), n(c.muted))   // %1..%5
-        .arg(n(c.border), n(c.button), n(c.accent), n(c.hover), n(c.accentText))  // %6..%10
-        .arg(selected, n(c.side));                                       // %11, %12
+        .arg(n(c.border), n(c.base), n(c.accent), n(c.hover), n(c.accentText))  // %6..%10 (%7: button face)
+        .arg(rgba(c.accentSoft), n(c.side), n(accentFg));               // %11 soft, %12 side, %13 accent as text
 }
 
 bool gnomeDark(bool* known) {
@@ -160,21 +206,22 @@ bool wantDark(QApplication& app, const QString& mode, bool nativeDark) {
     return known ? dark : nativeDark;
 }
 
-void apply(QApplication& app, const QString& mode, bool nativeDark) {
+void apply(QApplication& app, const QString& mode, const QString& accent, bool nativeDark) {
     static bool busy = false;  // our own colour-scheme changes announce themselves
     if (busy) return;
     busy = true;
     bool dark = wantDark(app, mode, nativeDark);
     // Native dialogs (file chooser...) follow along.
     app.styleHints()->setColorScheme(dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
-    Colors c = colors(dark);
+    g_tokens = makeTokens(dark, accent);
+    const Tokens& c = g_tokens;
     QPalette p;
     p.setColor(QPalette::Window, c.window);
     p.setColor(QPalette::WindowText, c.text);
     p.setColor(QPalette::Base, c.base);
     p.setColor(QPalette::AlternateBase, c.alt);
     p.setColor(QPalette::Text, c.text);
-    p.setColor(QPalette::Button, c.button);
+    p.setColor(QPalette::Button, c.base);
     p.setColor(QPalette::ButtonText, c.text);
     p.setColor(QPalette::ToolTipBase, c.base);
     p.setColor(QPalette::ToolTipText, c.text);
@@ -193,7 +240,18 @@ void apply(QApplication& app, const QString& mode, bool nativeDark) {
 
 }  // namespace
 
-void applyTheme(QApplication& app, const QString& mode) {
+const Tokens& tokens() { return g_tokens; }
+
+QColor withAlpha(QColor c, double alpha) {
+    c.setAlphaF(alpha);
+    return c;
+}
+
+namespace {
+QString g_accent = QStringLiteral("blue");
+}  // namespace
+
+void applyTheme(QApplication& app, const QString& mode, const QString& accent) {
     static bool first = true;
     static bool nativeDark = false;
     static QProcess* monitor = nullptr;
@@ -206,18 +264,19 @@ void applyTheme(QApplication& app, const QString& mode) {
         if (f.pointSizeF() > 0) f.setPointSizeF(std::max(10.0, f.pointSizeF()));
         app.setFont(f);
         QObject::connect(app.styleHints(), &QStyleHints::colorSchemeChanged, &app, [&app] {
-            if (current == QStringLiteral("system")) apply(app, current, nativeDark);
+            if (current == QStringLiteral("system")) apply(app, current, g_accent, nativeDark);
         });
         // GNOME announces the switch through gsettings, not through Qt.
         monitor = new QProcess(&app);
         QObject::connect(monitor, &QProcess::readyRead, &app, [&app] {
             monitor->readAll();
-            if (current == QStringLiteral("system")) apply(app, current, nativeDark);
+            if (current == QStringLiteral("system")) apply(app, current, g_accent, nativeDark);
         });
         monitor->start(QStringLiteral("gsettings"), {QStringLiteral("monitor"), QStringLiteral("org.gnome.desktop.interface"), QStringLiteral("color-scheme")});
     }
     current = mode;
-    apply(app, mode, nativeDark);
+    g_accent = accent;
+    apply(app, mode, accent, nativeDark);
 }
 
 }  // namespace fdl

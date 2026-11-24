@@ -40,6 +40,30 @@ async function sendToFdl(url, { referrer = "", fileName = "", handler = "", form
   if (!reply || !reply.ok) throw new Error((reply && reply.error) || "fdl did not accept the download");
 }
 
+// ---- the browser's own download UI ----------------------------------------------------
+// fdl's panel (the toolbar popup) replaces the browser's download bubble/shelf while
+// downloads are being handed over. Chromium only (`downloads.ui` permission); it is switched
+// back on at once if the hand-over ever fails, so a browser download is never invisible.
+async function setBrowserDownloadUi(enabled) {
+  try {
+    await api.downloads.setUiOptions?.({ enabled });
+  } catch (e) {
+    console.debug("fdl: downloads.setUiOptions", e);
+  }
+}
+
+async function syncBrowserDownloadUi() {
+  if (!settings.intercept) return setBrowserDownloadUi(true);
+  const reply = await api.runtime.sendNativeMessage(HOST, { type: "ping" }).catch(() => null);
+  await setBrowserDownloadUi(!(reply && reply.ok));
+}
+api.runtime.onStartup?.addListener(syncBrowserDownloadUi);
+api.runtime.onInstalled.addListener(syncBrowserDownloadUi);
+api.storage.onChanged.addListener((changes) => {
+  if (changes.intercept) syncBrowserDownloadUi();
+});
+syncBrowserDownloadUi();
+
 // ---- download interception ----------------------------------------------------------
 
 const passThrough = new Set(); // URLs we hand back to the browser after fdl failed
@@ -61,6 +85,7 @@ api.downloads.onCreated.addListener(async (item) => {
     await sendToFdl(url, { referrer: item.referrer || "" });
   } catch (e) {
     console.warn("fdl unavailable, letting the browser download instead:", e);
+    await setBrowserDownloadUi(true);  // the browser's own progress must be visible now
     passThrough.add(url);
     api.downloads.download({ url });
   }
@@ -328,6 +353,18 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const tab = await api.tabs.get(msg.tabId);
         await sendBestMedia(msg.tabId, tab.url, tab.url, tab.title || "");
         return { ok: true };
+      }
+      case "status": {
+        // fdl's downloads, for the popup's panel. Never starts the engine.
+        const reply = await api.runtime.sendNativeMessage(HOST, { type: "status" }).catch(() => null);
+        return reply && reply.ok ? reply : { ok: false, error: "fdl is not running" };
+      }
+      case "control": {
+        // pause / resume / remove / open / show, from the popup's panel.
+        const m = { type: msg.action, ids: msg.id != null ? [msg.id] : [], id: msg.id, folder: !!msg.folder };
+        if (!["pause", "resume", "remove", "open", "show"].includes(m.type)) return { ok: false, error: "unknown action" };
+        const reply = await api.runtime.sendNativeMessage(HOST, m).catch((e) => ({ ok: false, error: String(e.message || e) }));
+        return reply || { ok: false, error: "no reply" };
       }
       case "getSmart":
       case "setSmart": {

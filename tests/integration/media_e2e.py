@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end test of media downloads: extension message -> fdl-host -> fdl-gui ->
+"""End-to-end test of media downloads: extension message -> fdl-host -> fdl-daemon ->
 (fake) yt-dlp -> engine downloads video+audio streams -> ffmpeg merge/convert.
 
 A fake yt-dlp prints YouTube-like JSON whose stream URLs point at tests/support/server.py. The
@@ -8,7 +8,7 @@ re-resolve and resume (HTTP 403 path). A second page offers HLS streams like a s
 site would: AES-128 encrypted video, two audio languages and subtitles (a segmented HLS
 WebVTT and a plain .vtt); the server answers every 7th request with 503.
 
-Usage: media_e2e.py BUILD_DIR      (needs ffmpeg/ffprobe; runs the GUI offscreen)
+Usage: media_e2e.py BUILD_DIR      (needs ffmpeg/ffprobe; runs the daemon, no display needed)
 """
 import json
 import os
@@ -102,7 +102,7 @@ def wait_for(db, row_id, timeout=120):
 
 def main():
     build = os.path.abspath(sys.argv[1])
-    gui, host = os.path.join(build, "gui", "fdl-gui"), os.path.join(build, "host", "fdl-host")
+    daemon, host = os.path.join(build, "daemon", "fdl-daemon"), os.path.join(build, "host", "fdl-host")
     tmp = tempfile.mkdtemp(prefix="fdl-media-")
     try:
         src, out, cfg, bindir = (os.path.join(tmp, d) for d in ("src", "out", "cfg", "bin"))
@@ -158,7 +158,8 @@ def main():
                    FDL_TEST_VIDEO=video, FDL_TEST_AUDIO=audio, FDL_TEST_HLS=hls)
         os.environ.update({k: env[k] for k in ("XDG_CONFIG_HOME", "USER", "PATH", "FDL_TEST_BASE",
                                                  "FDL_TEST_VIDEO", "FDL_TEST_AUDIO", "FDL_TEST_HLS", "QT_QPA_PLATFORM")})
-        g = subprocess.Popen([gui], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        dlog = open(os.path.join(tmp, "daemon.log"), "w")
+        g = subprocess.Popen([daemon], env=env, stdout=dlog, stderr=dlog)
         time.sleep(1.5)
         failures = []
         try:
@@ -332,6 +333,7 @@ def main():
             server.wait()
         if failures:
             print("FAIL:\n  " + "\n  ".join(failures))
+            print("daemon log:\n" + open(os.path.join(tmp, "daemon.log")).read()[-3000:])
             return 1
         print("OK")
         return 0

@@ -12,6 +12,7 @@ namespace fdl {
 struct ProbeResult {
     bool ok = false;
     std::string error;
+    bool transient = false;       // failed in a way that may pass on a retry (429/502/503/504, timeouts)
     std::string effectiveUrl;
     std::int64_t size = -1;       // -1 = unknown
     bool resumable = false;       // server honours byte ranges

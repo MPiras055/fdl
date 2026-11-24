@@ -63,6 +63,7 @@ void to_json(nlohmann::json& j, const Settings& s) {
         {"useCategories", s.useCategories},
         {"smartDownloads", s.smartDownloads},
         {"theme", s.theme},
+        {"accent", s.accent},
         {"monitorClipboard", s.monitorClipboard},
         {"clipboardExtensions", s.clipboardExtensions},
         {"schedule", {{"enabled", s.schedule.enabled}, {"start", s.schedule.startMinute}, {"stop", s.schedule.stopMinute}}},
@@ -90,6 +91,10 @@ void from_json(const nlohmann::json& j, Settings& s) {
     s.smartDownloads = j.value("smartDownloads", d.smartDownloads);
     s.theme = j.value("theme", d.theme);
     if (s.theme != "light" && s.theme != "dark") s.theme = "system";
+    s.accent = j.value("accent", d.accent);
+    if (const char* known[] = {"blue", "violet", "cyan", "emerald", "amber", "rose", "graphite"};
+        std::none_of(std::begin(known), std::end(known), [&](const char* k) { return s.accent == k; }))
+        s.accent = "blue";
     s.monitorClipboard = j.value("monitorClipboard", d.monitorClipboard);
     s.clipboardExtensions = j.value("clipboardExtensions", d.clipboardExtensions);
     s.schedule = d.schedule;

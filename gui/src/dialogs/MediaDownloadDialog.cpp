@@ -12,7 +12,7 @@
 #include <QVBoxLayout>
 
 #include "fdl/gui/app/Format.hpp"
-#include "fdl/gui/media/Languages.hpp"
+#include "fdl/service/media/Languages.hpp"
 #include "fdl/gui/ui/FolderPicker.hpp"
 
 namespace fdl {

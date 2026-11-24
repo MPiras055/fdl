@@ -10,7 +10,10 @@ namespace {
 
 // Contiguous writes to one file are collected into blocks of this size as they're queued:
 // one copy per byte, few allocations, few large writes.
-constexpr std::size_t kBlock = std::size_t{1} << 20;
+constexpr std::size_t kBlock = std::size_t{1} << 20;       // the most one write job holds
+constexpr std::size_t kFirstBlock = std::size_t{128} << 10;  // what a new job starts with
+constexpr std::size_t kLookBack = 32;                         // jobs searched for one to continue
+constexpr std::size_t kSpare = 4;                             // buffers kept for reuse
 
 bool writeWholeFile(const std::filesystem::path& path, const std::string& data) {
     auto tmp = path;
@@ -58,18 +61,21 @@ bool IoQueue::write(Lane lane, const std::shared_ptr<File>& file, std::int64_t o
             return false;
         }
         l.bytes += len;
-        // Queued jobs are never in progress (threads take them off the queue first), so the
-        // newest one can still grow: this data continuing it needs no job of its own.
-        if (!l.jobs.empty()) {
-            Job& last = l.jobs.back();
-            if (last.file == file && last.failed == failed &&
-                last.offset + static_cast<std::int64_t>(last.data.size()) == offset && last.data.size() + len <= kBlock) {
-                last.data.append(data, len);
+        // Queued jobs are never in progress (threads take them off the queue first), so a
+        // queued job can still grow: data continuing one needs no job of its own. With
+        // several connections writing, the continuing job is not always the newest, so look
+        // back a little, but never past a barrier (a job that is not a plain file write).
+        std::size_t seen = 0;
+        for (auto it = l.jobs.rbegin(); it != l.jobs.rend() && seen < kLookBack; ++it, ++seen) {
+            Job& j = *it;
+            if (!j.file) break;
+            if (j.file == file && j.failed == failed && j.offset + static_cast<std::int64_t>(j.data.size()) == offset &&
+                j.data.size() + len <= kBlock) {
+                j.data.append(data, len);
                 return true;
             }
         }
-        Job j{file, {}, offset, {}, failed, {}};
-        j.data.reserve(std::max(len, kBlock));
+        Job j{file, {}, offset, takeBuffer(len), failed, {}};
         j.data.append(data, len);
         l.jobs.push_back(std::move(j));
         if (l.busy || l.jobs.size() > 1) return true;  // already queued or being worked on
@@ -97,6 +103,17 @@ bool IoQueue::hasRoom(Lane lane) const {
     std::lock_guard lk(m_);
     auto it = lanes_.find(lane);
     return it == lanes_.end() || it->second.bytes <= laneBytes_ / 2;
+}
+
+// A cleared buffer to fill: a recycled one when there is one (no allocation), else a new one.
+std::string IoQueue::takeBuffer(std::size_t len) {
+    std::string b;
+    if (!spare_.empty()) {
+        b = std::move(spare_.back());
+        spare_.pop_back();
+    }
+    b.reserve(std::max(len, kFirstBlock));
+    return b;
 }
 
 void IoQueue::push(Lane lane, Job&& j) {
@@ -141,6 +158,10 @@ void IoQueue::run() {
             LaneState& l = lanes_[lane];
             l.bytes -= j.data.size();
             l.busy = false;
+            if (j.file && j.data.capacity() <= kBlock && spare_.size() < kSpare) {  // keep the buffer for the next job
+                j.data.clear();
+                spare_.push_back(std::move(j.data));
+            }
             if (l.wasFull && l.bytes <= laneBytes_ / 2) {
                 l.wasFull = false;
                 notify = true;

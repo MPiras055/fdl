@@ -8,7 +8,87 @@ function human(n) {
   return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
 }
 
+function duration(sec) {
+  if (!(sec >= 0)) return "";
+  if (sec < 60) return `${Math.ceil(sec)}s`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ${Math.floor(sec % 60)}s`;
+  return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
+}
+
+// fdl's downloads, live while the popup is open (the browser's own download panel is not used).
+function startPanel() {
+  const panel = document.getElementById("panel");
+  const list = document.getElementById("dl");
+  const total = document.getElementById("total");
+  const act = (action, id, folder = false) =>
+    api.runtime.sendMessage({ type: "control", action, id, folder }).then(refresh);
+  document.getElementById("open").addEventListener("click", () => {
+    api.runtime.sendMessage({ type: "control", action: "show" });
+    window.close();
+  });
+
+  const button = (text, title, fn) => {
+    const b = document.createElement("button");
+    b.className = "ic";
+    b.textContent = text;
+    b.title = title;
+    b.addEventListener("click", fn);
+    return b;
+  };
+
+  async function refresh() {
+    const r = await api.runtime.sendMessage({ type: "status" }).catch(() => null);
+    if (!r || !r.ok) { panel.hidden = true; return; }
+    const items = r.downloads.slice(0, 12);
+    panel.hidden = items.length === 0;
+    const active = r.downloads.filter((d) => d.state === "downloading").length;
+    total.textContent = active ? `Downloading · ${active} · ${human(r.speed)}/s` : "Downloads";
+    list.replaceChildren();
+    for (const d of items) {
+      const li = document.createElement("li");
+      const top = document.createElement("div");
+      top.className = "top";
+      const name = document.createElement("b");
+      name.textContent = d.name || "…";
+      name.title = d.name;
+      top.append(name);
+      const running = ["queued", "probing", "downloading"].includes(d.state);
+      if (running) top.append(button("❚❚", "Pause", () => act("pause", d.id)));
+      else if (d.state === "paused" || d.state === "failed") top.append(button("▶", "Resume", () => act("resume", d.id)));
+      if (d.state === "completed") {
+        top.append(button("▷", "Open", () => act("open", d.id)));
+        top.append(button("📂", "Show in folder", () => act("open", d.id, true)));
+      }
+      top.append(button("✕", "Remove from the list", () => act("remove", d.id)));
+      const pct = d.size > 0 ? Math.min(100, (100 * d.downloaded) / d.size) : d.state === "completed" ? 100 : 0;
+      const bar = document.createElement("div");
+      bar.className = "bar" + (d.state === "completed" ? " done" : d.state === "failed" ? " fail" : "");
+      const fill = document.createElement("i");
+      fill.style.width = `${pct}%`;
+      bar.append(fill);
+      const sub = document.createElement("div");
+      sub.className = "sub";
+      const left = document.createElement("span");
+      const right = document.createElement("span");
+      if (d.state === "downloading") {
+        left.textContent = `${pct.toFixed(0)}% · ${human(d.downloaded)} of ${d.size > 0 ? human(d.size) : "?"}`;
+        right.textContent = `${human(d.speed)}/s ${duration(d.eta)}`;
+      } else if (d.state === "failed") {
+        left.textContent = d.error || "Failed";
+      } else {
+        left.textContent = d.state === "completed" ? `Done · ${human(d.size)}` : d.state[0].toUpperCase() + d.state.slice(1);
+      }
+      sub.append(left, right);
+      li.append(top, bar, sub);
+      list.append(li);
+    }
+  }
+  refresh();
+  setInterval(refresh, 1000);
+}
+
 (async () => {
+  startPanel();
   const [tab] = await api.tabs.query({ active: true, currentWindow: true });
   const status = document.getElementById("status");
   const say = (text, err = false) => {

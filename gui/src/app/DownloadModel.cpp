@@ -12,6 +12,8 @@
 #include <QToolTip>
 
 #include "fdl/gui/app/Format.hpp"
+#include "fdl/gui/ui/Icons.hpp"
+#include "fdl/gui/ui/Theme.hpp"
 
 namespace fdl {
 
@@ -107,42 +109,18 @@ QVariant DownloadModel::data(const QModelIndex& index, int role) const {
     }
 }
 
-void DownloadModel::addRecord(const DownloadRecord& r) {
-    if (index_.contains(r.id)) return;
-    beginInsertRows({}, int(rows_.size()), int(rows_.size()));
-    Row row;
-    row.rec = r;
-    row.info.id = r.id;
-    row.info.url = r.request.url;
-    row.info.path = r.path;
-    row.info.fileName = r.path.empty() ? r.request.fileName : QFileInfo(QString::fromStdString(r.path)).fileName().toStdString();
-    row.info.size = r.size;
-    row.info.downloaded = r.downloaded;
-    row.info.state = r.state;
-    row.info.error = r.error;
-    index_[r.id] = int(rows_.size());
-    rows_.push_back(std::move(row));
-    endInsertRows();
-}
-
-Row* DownloadModel::apply(const DownloadInfo& i) {
-    auto it = index_.find(i.id);
-    if (it == index_.end()) return nullptr;
-    Row& r = rows_[*it];
-    std::int64_t oldSize = r.info.size, oldDone = r.info.downloaded;
-    r.info = i;
-    if (i.size < 0 && i.downloaded == 0 && i.state != State::Completed) {
-        // No numbers yet (not started this session, or still connecting): keep what we
-        // restored from the database instead of flashing back to 0%.
-        r.info.size = oldSize;
-        r.info.downloaded = oldDone;
+void DownloadModel::upsert(const Row& r) {
+    auto it = index_.find(r.rec.id);
+    if (it == index_.end()) {
+        beginInsertRows({}, int(rows_.size()), int(rows_.size()));
+        index_[r.rec.id] = int(rows_.size());
+        rows_.push_back(r);
+        endInsertRows();
+        return;
     }
-    r.rec.size = r.info.size;
-    r.rec.downloaded = r.info.downloaded;
-    r.rec.state = i.state;
+    rows_[*it] = r;
     emit dataChanged(index(*it, 0), index(*it, ColumnCount - 1));
-    emit rowChanged(i.id);
-    return &r;
+    emit rowChanged(r.rec.id);
 }
 
 void DownloadModel::removeId(DownloadId id) {
@@ -209,12 +187,14 @@ QString detailText(const Row& r) {
 QRect DownloadDelegate::buttonRect(const QRect& card) { return QRect(card.right() - 52, card.center().y() - 18, 36, 36); }
 
 namespace {
-QColor stateColor(State s, const QPalette& pal) {
+QColor stateColor(State s, const QPalette&) {
+    const Tokens& t = tokens();
     switch (s) {
-    case State::Completed: return QColor(QStringLiteral("#2fb36b"));
-    case State::Failed: return QColor(QStringLiteral("#e5484d"));
-    case State::Paused: case State::Queued: return pal.placeholderText().color();
-    default: return pal.highlight().color();
+    case State::Completed: return t.success;
+    case State::Failed: return t.danger;
+    case State::Paused: return t.warning;
+    case State::Queued: return t.neutral;
+    default: return t.accent;
     }
 }
 
@@ -249,7 +229,7 @@ void DownloadDelegate::paint(QPainter* p, const QStyleOptionViewItem& opt, const
     const bool selected = opt.state & QStyle::State_Selected;
     const bool hover = opt.state & QStyle::State_MouseOver;
     QRectF card = QRectF(opt.rect).adjusted(0, 3, 0, -3);
-    const QColor accentUi = pal.highlight().color();
+    const QColor accentUi = tokens().accent;
 
     QColor bg = pal.base().color();
     if (selected) bg = QColor::fromRgbF(bg.redF() * 0.84 + accentUi.redF() * 0.16, bg.greenF() * 0.84 + accentUi.greenF() * 0.16,
@@ -283,14 +263,9 @@ void DownloadDelegate::paint(QPainter* p, const QStyleOptionViewItem& opt, const
     p->setPen(QPen(bg, 2));
     p->setBrush(accent);
     p->drawEllipse(dot);
-    p->setPen(Qt::white);
-    QFont df2 = opt.font;
-    df2.setBold(true);
-    df2.setPointSizeF(opt.font.pointSizeF() * 0.6);
-    p->setFont(df2);
-    QString mark = state == State::Completed ? QStringLiteral("✓") : state == State::Failed ? QStringLiteral("!")
-                   : state == State::Paused ? QStringLiteral("‖") : state == State::Queued ? QStringLiteral("…") : QStringLiteral("↓");
-    p->drawText(dot, Qt::AlignCenter, mark);
+    Icon mark = state == State::Completed ? Icon::Check : state == State::Failed ? Icon::Alert
+                : state == State::Paused ? Icon::Pause : state == State::Queued ? Icon::Clock : Icon::Download;
+    drawIcon(p, dot.adjusted(3, 3, -3, -3), mark, Qt::white, 3.0);
 
     const QRect btn = buttonRect(card.toRect());
     qreal left = badge.right() + 16, right = btn.left() - 10;
@@ -307,7 +282,7 @@ void DownloadDelegate::paint(QPainter* p, const QStyleOptionViewItem& opt, const
     QFont df = opt.font;
     df.setPointSizeF(opt.font.pointSizeF() * 0.92);
     p->setFont(df);
-    p->setPen(state == State::Failed ? QColor(QStringLiteral("#e5484d")) : pal.placeholderText().color());
+    p->setPen(state == State::Failed ? tokens().danger : tokens().muted);
     QRectF detRect(left, card.top() + 34, right - left, 18);
     p->drawText(detRect, Qt::AlignLeft | Qt::AlignVCenter,
                 QFontMetrics(df).elidedText(idx.data(DownloadModel::DetailRole).toString(), Qt::ElideRight, int(detRect.width())));
@@ -330,19 +305,17 @@ void DownloadDelegate::paint(QPainter* p, const QStyleOptionViewItem& opt, const
     }
 
     // action button: pause / resume / open folder
-    QString glyph;
-    if (state == State::Downloading || state == State::Probing || state == State::Queued) glyph = QStringLiteral("❚❚");
-    else if (state == State::Paused || state == State::Failed) glyph = QStringLiteral("▶");
-    else if (state == State::Completed) glyph = QStringLiteral("📂");
-    if (!glyph.isEmpty()) {
+    Icon glyph = Icon::Play;
+    bool any = true;
+    if (state == State::Downloading || state == State::Probing || state == State::Queued) glyph = Icon::Pause;
+    else if (state == State::Paused || state == State::Failed) glyph = Icon::Play;
+    else if (state == State::Completed) glyph = Icon::Folder;
+    else any = false;
+    if (any) {
         p->setPen(Qt::NoPen);
-        p->setBrush(pal.alternateBase().color());
+        p->setBrush(hover ? tokens().hover : tokens().alt);
         p->drawEllipse(btn);
-        QFont bf = opt.font;
-        bf.setPointSizeF(opt.font.pointSizeF() * (glyph == QStringLiteral("📂") ? 1.0 : 0.8));
-        p->setFont(bf);
-        p->setPen(pal.text().color());
-        p->drawText(btn, Qt::AlignCenter, glyph);
+        drawIcon(p, QRectF(btn).adjusted(9, 9, -9, -9), glyph, tokens().text);
     }
     p->restore();
 }

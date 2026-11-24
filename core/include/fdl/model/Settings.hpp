@@ -30,6 +30,7 @@ struct Settings {
     bool useCategories = true;
     bool smartDownloads = true;          // downloads sent from the browser start at once (earlier choices, else defaults)
     std::string theme = "system";        // "system" | "light" | "dark"
+    std::string accent = "blue";         // "blue" | "violet" | "cyan" | "emerald" | "amber" | "rose" | "graphite"
     bool monitorClipboard = true;
     std::vector<std::string> clipboardExtensions;
     Schedule schedule;

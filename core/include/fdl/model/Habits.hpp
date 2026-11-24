@@ -26,6 +26,9 @@ struct Choice {
     std::int64_t at = 0;      // unix seconds
 };
 
+void to_json(nlohmann::json& j, const Choice& c);
+void from_json(const nlohmann::json& j, Choice& c);
+
 struct Verdict {
     bool confident = false;
     Choice choice;            // what to do when confident; the latest choice otherwise (a preselection)

@@ -72,13 +72,27 @@ Verdict Habits::judge(const std::vector<std::string>& keys) const {
     return {};
 }
 
+void to_json(nlohmann::json& j, const Choice& c) {
+    j = {{"dir", c.dir}, {"renamed", c.renamed}, {"format", c.format}, {"audio", c.audio},
+         {"subs", c.subs}, {"subFormat", c.subFormat}, {"at", c.at}};
+}
+
+void from_json(const nlohmann::json& e, Choice& c) {
+    c = Choice{};
+    c.dir = e.value("dir", std::string{});
+    c.renamed = e.value("renamed", false);
+    c.format = e.value("format", std::string{});
+    c.audio = e.value("audio", std::string{});
+    c.subs = e.value("subs", std::vector<std::string>{});
+    c.subFormat = e.value("subFormat", std::string{});
+    c.at = e.value("at", std::int64_t{0});
+}
+
 nlohmann::json Habits::toJson() const {
     nlohmann::json j = nlohmann::json::object();
     for (const auto& [key, list] : history_) {
         auto arr = nlohmann::json::array();
-        for (const auto& c : list)
-            arr.push_back({{"dir", c.dir}, {"renamed", c.renamed}, {"format", c.format}, {"audio", c.audio},
-                           {"subs", c.subs}, {"subFormat", c.subFormat}, {"at", c.at}});
+        for (const auto& c : list) arr.push_back(c);
         j[key] = std::move(arr);
     }
     return j;
@@ -89,18 +103,8 @@ Habits Habits::fromJson(const nlohmann::json& j) {
     if (!j.is_object()) return h;
     for (const auto& [key, arr] : j.items()) {
         if (!arr.is_array()) continue;
-        for (const auto& e : arr) {
-            if (!e.is_object()) continue;
-            Choice c;
-            c.dir = e.value("dir", std::string{});
-            c.renamed = e.value("renamed", false);
-            c.format = e.value("format", std::string{});
-            c.audio = e.value("audio", std::string{});
-            c.subs = e.value("subs", std::vector<std::string>{});
-            c.subFormat = e.value("subFormat", std::string{});
-            c.at = e.value("at", std::int64_t{0});
-            h.history_[key].push_back(std::move(c));
-        }
+        for (const auto& e : arr)
+            if (e.is_object()) h.history_[key].push_back(e.get<Choice>());
     }
     return h;
 }

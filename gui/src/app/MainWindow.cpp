@@ -4,6 +4,8 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QDateTime>
+#include <cstdio>
+#include <QEventLoop>
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QDir>
@@ -16,11 +18,17 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMenu>
+#include <QPainter>
 #include <QMessageBox>
+#include <QScreen>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QSplitter>
+#include <QStackedLayout>
 #include <QStatusBar>
+#include <QStorageInfo>
+#include <QStyledItemDelegate>
 #include <QStyle>
 #include <QSystemTrayIcon>
 #include <QHBoxLayout>
@@ -36,64 +44,60 @@
 
 #include <nlohmann/json.hpp>
 
+#include "fdl/gui/app/Client.hpp"
 #include "fdl/gui/dialogs/AddDownloadDialog.hpp"
 #include "fdl/gui/app/ClipboardWatcher.hpp"
 #include "fdl/gui/app/DownloadModel.hpp"
 #include "fdl/gui/app/Format.hpp"
 #include "fdl/gui/dialogs/ProgressDialog.hpp"
 #include "fdl/gui/dialogs/SettingsDialog.hpp"
-#include "fdl/gui/media/Languages.hpp"
-#include "fdl/gui/media/MediaJob.hpp"
 #include "fdl/gui/dialogs/CleanupDialog.hpp"
 #include "fdl/gui/dialogs/MediaDownloadDialog.hpp"
-#include "fdl/gui/media/MediaResolver.hpp"
-#include "fdl/gui/media/YtdlpJob.hpp"
+#include "fdl/gui/ui/DetailPane.hpp"
+#include "fdl/gui/ui/Icons.hpp"
+#include "fdl/gui/ui/SpeedCard.hpp"
 #include "fdl/gui/ui/Theme.hpp"
 #include "fdl/net/Url.hpp"
+#include "fdl/service/Protocol.hpp"
 
 namespace fdl {
 
-// Filters the table by the category tree selection.
+// Filters the table by the sidebar's category, the state chips and the search text.
 class CategoryFilter : public QSortFilterProxyModel {
 public:
     using QSortFilterProxyModel::QSortFilterProxyModel;
-    enum Kind { All, Unfinished, Finished, Queued, Category };
-    void set(Kind k, const QString& cat = {}) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-        beginFilterChange();
-        kind_ = k;
-        cat_ = cat;
-        endFilterChange();
-#else
-        kind_ = k;
-        cat_ = cat;
-        invalidateFilter();
-#endif
+    enum Kind { All, Category };
+    enum StateGroup { AnyState, Active, Waiting, Completed, Failed };
+
+    static StateGroup groupOf(State s) {
+        switch (s) {
+        case State::Probing: case State::Downloading: case State::Extracting: return Active;
+        case State::Queued: case State::Paused: return Waiting;
+        case State::Completed: return Completed;
+        case State::Failed: return Failed;
+        }
+        return AnyState;
     }
 
+    void set(Kind k, const QString& cat = {}) {
+        change([&] {
+            kind_ = k;
+            cat_ = cat;
+        });
+    }
+    void setGroup(StateGroup g) {
+        change([&] { group_ = g; });
+    }
     void setText(const QString& t) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-        beginFilterChange();
-        text_ = t.trimmed();
-        endFilterChange();
-#else
-        text_ = t.trimmed();
-        invalidateFilter();
-#endif
+        change([&] { text_ = t.trimmed(); });
     }
 
 protected:
     bool filterAcceptsRow(int row, const QModelIndex& parent) const override {
         auto idx = sourceModel()->index(row, 0, parent);
         if (!text_.isEmpty() && !idx.data(Qt::DisplayRole).toString().contains(text_, Qt::CaseInsensitive)) return false;
-        auto state = State(idx.data(DownloadModel::StateRole).toInt());
-        switch (kind_) {
-        case All: return true;
-        case Unfinished: return state != State::Completed;
-        case Finished: return state == State::Completed;
-        case Queued: return state == State::Queued;
-        case Category: return idx.data(DownloadModel::CategoryRole).toString() == cat_;
-        }
+        if (group_ != AnyState && groupOf(State(idx.data(DownloadModel::StateRole).toInt())) != group_) return false;
+        if (kind_ == Category) return idx.data(DownloadModel::CategoryRole).toString() == cat_;
         return true;
     }
     bool lessThan(const QModelIndex& a, const QModelIndex& b) const override {
@@ -112,8 +116,65 @@ protected:
     }
 
 private:
+    template <class F>
+    void change(F&& f) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+        beginFilterChange();
+        f();
+        endFilterChange();
+#else
+        f();
+        invalidateFilter();
+#endif
+    }
+
     Kind kind_ = All;
+    StateGroup group_ = AnyState;
     QString cat_, text_;
+};
+
+// The sidebar: entries with their count on the right, and small-caps section labels.
+class SidebarDelegate : public QStyledItemDelegate {
+public:
+    enum { SectionRole = Qt::UserRole + 5, CountRole = Qt::UserRole + 4 };
+    using QStyledItemDelegate::QStyledItemDelegate;
+    QSize sizeHint(const QStyleOptionViewItem& opt, const QModelIndex& idx) const override {
+        QSize s = QStyledItemDelegate::sizeHint(opt, idx);
+        return {s.width(), idx.data(SectionRole).toBool() ? 32 : 36};
+    }
+    void paint(QPainter* p, const QStyleOptionViewItem& opt, const QModelIndex& idx) const override {
+        const Tokens& t = tokens();
+        if (idx.data(SectionRole).toBool()) {
+            QFont f = opt.font;
+            f.setPointSizeF(opt.font.pointSizeF() * 0.78);
+            f.setBold(true);
+            f.setLetterSpacing(QFont::AbsoluteSpacing, 0.9);
+            p->save();
+            p->setFont(f);
+            p->setPen(t.muted);
+            p->drawText(opt.rect.adjusted(10, 8, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, idx.data().toString());
+            p->restore();
+            return;
+        }
+        QStyledItemDelegate::paint(p, opt, idx);
+        if (opt.state & QStyle::State_Selected) {  // the accent bar on the left edge
+            p->save();
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(Qt::NoPen);
+            p->setBrush(t.accent);
+            p->drawRoundedRect(QRectF(opt.rect.left() + 0.5, opt.rect.center().y() - 9, 3, 18), 1.5, 1.5);
+            p->restore();
+        }
+        int n = idx.data(CountRole).toInt();
+        if (n <= 0) return;
+        p->save();
+        QFont f = opt.font;
+        f.setPointSizeF(opt.font.pointSizeF() * 0.9);
+        p->setFont(f);
+        p->setPen(opt.state & QStyle::State_Selected ? (t.dark ? t.accent.lighter(135) : t.accent) : t.muted);
+        p->drawText(opt.rect.adjusted(0, 0, -10, 0), Qt::AlignRight | Qt::AlignVCenter, QString::number(n));
+        p->restore();
+    }
 };
 
 namespace {
@@ -126,138 +187,200 @@ QStringList toQStringList(const std::vector<std::string>& v) {
 }
 }  // namespace
 
-MainWindow::MainWindow(std::unique_ptr<Store> store, QWidget* parent)
-    : QMainWindow(parent), store_(std::move(store)) {
-    settings_ = Settings::defaults();
-    if (auto saved = store_->setting("settings")) {
-        try {
-            settings_ = nlohmann::json::parse(*saved).get<Settings>();
-        } catch (const std::exception&) {
-            settings_ = Settings::defaults();  // unreadable: start from defaults
-        }
-    }
-    if (auto saved = store_->setting("habits")) {
-        try {
-            habits_ = Habits::fromJson(nlohmann::json::parse(*saved));
-        } catch (const std::exception&) {
-            habits_ = Habits{};  // unreadable: learn again
-        }
-    }
-    // Smart downloads became the default: carry older installs (saved as "off" before it existed) over once.
-    if (!store_->setting("smartDefaultApplied")) {
-        settings_.smartDownloads = true;
-        store_->setSetting("settings", nlohmann::json(settings_).dump());
-        store_->setSetting("smartDefaultApplied", "1");
-    }
-    // The default max connections went from 8 to 16 (the adaptive controller only adds
-    // connections while the speed improves): move installs that still have the old default.
-    if (!store_->setting("connections16Applied")) {
-        if (settings_.connections == 8) settings_.connections = 16;
-        store_->setSetting("settings", nlohmann::json(settings_).dump());
-        store_->setSetting("connections16Applied", "1");
-    }
-    applyTheme(*qobject_cast<QApplication*>(QApplication::instance()), QString::fromStdString(settings_.theme));
-    engine_ = std::make_unique<Engine>(settings_);
+MainWindow::MainWindow(Client& client, bool helper, QWidget* parent)
+    : QMainWindow(parent), client_(client), settings_(client.settings()), helper_(helper) {
+    applyTheme(*qobject_cast<QApplication*>(QApplication::instance()), QString::fromStdString(settings_.theme),
+               QString::fromStdString(settings_.accent));
     model_ = new DownloadModel(this);
-    resolver_ = new MediaResolver(*engine_, this);
+    for (const auto& [id, row] : client.rows()) model_->upsert(row);
 
     buildUi();
-    buildTray();
+    // Where the window was last (Qt keeps a restored window on a screen that exists).
+    restoreGeometry(QSettings(QStringLiteral("fdl"), QStringLiteral("fdl")).value(QStringLiteral("window/geometry")).toByteArray());
+    if (!helper_) buildTray();
 
     clipboard_ = new ClipboardWatcher(this);
-    connect(clipboard_, &ClipboardWatcher::urlCopied, this, [this](const QString& url) {
-        DownloadRequest r;
-        r.url = url.toStdString();
-        showAddDialog(r);
-    });
+    connect(clipboard_, &ClipboardWatcher::urlCopied, this, [this](const QString& url) { client_.addUrl(url); });
     applySettings();
 
-    // Engine events arrive on the engine thread; hop to the GUI thread.
-    engine_->onEvent([this](const DownloadInfo& i) {
-        QMetaObject::invokeMethod(this, [this, i] { onEngineEvent(i); }, Qt::QueuedConnection);
+    connect(&client_, &Client::rowChanged, this, &MainWindow::onRow);
+    connect(&client_, &Client::rowRemoved, this, [this](DownloadId id) {
+        if (auto dlg = progress_.take(id)) dlg->close();
+        model_->removeId(id);
+        filter_->invalidate();
     });
-
-    // Restore history. Downloads that were active when we quit go back into the queue.
-    for (auto& rec : store_->all()) {
-        if (rec.state == State::Extracting) rec.state = State::Completed;  // download itself was done
-        model_->addRecord(rec);
-        if (rec.state == State::Completed) continue;
-        bool wasActive = rec.state == State::Queued || rec.state == State::Downloading || rec.state == State::Probing;
-        if (!rec.request.handler.empty()) {  // yt-dlp / media: driven by an ExternalJob
-            if (wasActive) resumeDownload(rec.id);
-            continue;
-        }
-        DownloadRequest req = rec.request;
-        req.id = rec.id;
-        req.startPaused = !wasActive;
-        engine_->add(req);
-    }
+    connect(&client_, &Client::snapshot, this, [this](const std::vector<Row>& rows, const Settings& s) {
+        settings_ = s;
+        for (const auto& r : rows) model_->upsert(r);
+        applySettings();
+        rebuildCategoryTree();
+        syncSmartUi();
+    });
+    connect(&client_, &Client::settingsChanged, this, [this](const Settings& s) {
+        settings_ = s;
+        applySettings();
+        rebuildCategoryTree();
+        syncSmartUi();
+    });
+    connect(&client_, &Client::asked, this, &MainWindow::handleAsk);
+    connect(&client_, &Client::showRequested, this, &MainWindow::showAndRaise);
+    connect(&client_, &Client::notice, this, &MainWindow::onNotice);
+    connect(&client_, &Client::lost, this, [this] {
+        engine_->setText(tr("Engine reconnecting…"));
+        statusBar()->showMessage(tr("Lost the connection to the download engine - reconnecting…"));
+        QTimer::singleShot(1000, this, [this] {
+            if (client_.start(false) == Client::Start::Failed) {
+                engine_->setText(tr("Engine not running"));
+                statusBar()->showMessage(tr("The download engine is not running."));
+            } else {
+                engine_->setText(tr("Engine ready"));
+                statusBar()->clearMessage();
+            }
+        });
+    });
 
     auto* timer = new QTimer(this);
-    connect(timer, &QTimer::timeout, this, [this] {
-        double total = 0;
-        int active = 0;
-        for (const auto& r : model_->rows())
-            if (r.info.state == State::Downloading) {
-                total += r.info.speed;
-                ++active;
-            }
-        if (++ticks_ % 5 == 0)  // save progress now and then, in case we get killed
-            for (const auto& r : model_->rows())
-                if (r.info.state == State::Downloading) persist(r);
-        status_->setText(active ? tr("%1 active · %2").arg(active).arg(humanSpeed(total)) : tr("Idle"));
+    int ticks = 0;
+    connect(timer, &QTimer::timeout, this, [this, ticks]() mutable {
         updateCounts();
-        if (tray_) tray_->setToolTip(QStringLiteral("fdl — ") + status_->text());
+        if (++ticks % 15 == 1) updateDisk();
     });
     timer->start(1000);
+    client_.ready();  // questions that arrived while the window was being built
 }
 
-MainWindow::~MainWindow() {
-    engine_->shutdown();
-    // External jobs die with us. Disconnect first so their rows keep the "active" state
-    // and restart on the next launch, like engine downloads do.
-    for (auto* job : std::as_const(jobs_)) {
-        job->disconnect(this);
-        delete job;
-    }
-    for (const auto& r : model_->rows()) persist(r);
-}
+MainWindow::~MainWindow() = default;
 
 void MainWindow::buildUi() {
     setWindowTitle(QStringLiteral("fdl"));
-    resize(1120, 700);
+    // Fit the screen: 1920x1080 at 150% scaling is only 1280x720 of room.
+    {
+        const QSize room = screen() ? screen()->availableSize() : QSize(1280, 800);
+        resize(std::min(1180, int(room.width() * 0.92)), std::min(740, int(room.height() * 0.9)));
+    }
 
     auto* central = new QWidget;
-    auto* root = new QVBoxLayout(central);
+    auto* root = new QHBoxLayout(central);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    // ---- header: search, the big smart switch, add ----
+    // ---- sidebar: brand, where to look, the total speed ----
+    auto* side = new QWidget;
+    side->setObjectName(QStringLiteral("sidebarPane"));
+    side->setFixedWidth(236);
+    auto* sl = new QVBoxLayout(side);
+    sl->setContentsMargins(0, 16, 0, 12);
+    sl->setSpacing(6);
+    auto* brand = new QWidget;
+    auto* bl = new QHBoxLayout(brand);
+    bl->setContentsMargins(18, 0, 18, 8);
+    bl->setSpacing(10);
+    auto* brandName = new QLabel(QStringLiteral("fdl"));
+    brandName->setProperty("brand", true);
+    bl->addWidget(new BrandMark(28));
+    bl->addWidget(brandName);
+    bl->addStretch(1);
+    tree_ = new QTreeWidget;
+    tree_->setObjectName(QStringLiteral("sidebar"));
+    tree_->setHeaderHidden(true);
+    tree_->setIndentation(0);
+    tree_->setIconSize(QSize(18, 18));
+    tree_->setRootIsDecorated(false);
+    tree_->setFocusPolicy(Qt::NoFocus);
+    tree_->setItemDelegate(new SidebarDelegate(tree_));
+    connect(tree_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* it) {
+        if (!it) return;
+        filter_->set(CategoryFilter::Kind(it->data(0, kKindRole).toInt()), it->data(0, Qt::UserRole + 2).toString());
+        updateEmptyState();
+        updateCounts();
+    });
+    speedCard_ = new SpeedCard;
+    auto* cardWrap = new QHBoxLayout;
+    cardWrap->setContentsMargins(12, 0, 12, 0);
+    cardWrap->addWidget(speedCard_);
+    // footer: options, theme
+    auto* footer = new QHBoxLayout;
+    footer->setContentsMargins(12, 2, 12, 0);
+    footer->setSpacing(4);
+    auto* options = new QToolButton;
+    options->setObjectName(QStringLiteral("footerButton"));
+    options->setText(tr("Options"));
+    options->setIcon(icon(Icon::Settings));
+    options->setIconSize(QSize(18, 18));
+    options->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    options->setCursor(Qt::PointingHandCursor);
+    options->setPopupMode(QToolButton::InstantPopup);
+    auto* optionsMenu = new QMenu(options);
+    optionsMenu->addAction(tr("Options…"), this, [this] { openSettings(SettingsDialog::General); });
+    optionsMenu->addAction(tr("Scheduler…"), this, [this] { openSettings(SettingsDialog::Scheduler); });
+    optionsMenu->addAction(tr("Clean up leftovers…"), this, &MainWindow::cleanUpLeftovers);
+    options->setMenu(optionsMenu);
+    themeBtn_ = new QToolButton;
+    themeBtn_->setObjectName(QStringLiteral("footerButton"));
+    themeBtn_->setIconSize(QSize(18, 18));
+    themeBtn_->setCursor(Qt::PointingHandCursor);
+    connect(themeBtn_, &QToolButton::clicked, this, [this] {
+        settings_.theme = tokens().dark ? "light" : "dark";  // the other one; Options has "follow the system"
+        client_.setSettings(settings_, false);
+        applySettings();
+    });
+    footer->addWidget(options, 1);
+    footer->addWidget(themeBtn_);
+    sl->addWidget(brand);
+    sl->addWidget(tree_, 1);
+    sl->addLayout(cardWrap);
+    sl->addLayout(footer);
+    root->addWidget(side);
+
+    // ---- content ----
+    auto* content = new QWidget;
+    auto* col = new QVBoxLayout(content);
+    col->setContentsMargins(0, 0, 0, 0);
+    col->setSpacing(0);
+
+    // header: actions on the selection, search, the smart switch, add
     auto* header = new QWidget;
     header->setObjectName(QStringLiteral("header"));
     auto* hl = new QHBoxLayout(header);
-    hl->setContentsMargins(20, 12, 20, 12);
-    hl->setSpacing(12);
-    auto* brand = new QLabel(QStringLiteral("fdl"));
-    brand->setProperty("heading", true);
+    hl->setContentsMargins(18, 14, 18, 6);
+    hl->setSpacing(6);
+    auto tool = [this](Icon ic, const QString& tip, auto fn) {
+        auto* b = new QToolButton;
+        b->setObjectName(QStringLiteral("tool"));
+        b->setIcon(icon(ic));
+        b->setIconSize(QSize(18, 18));
+        b->setToolTip(tip);
+        b->setCursor(Qt::PointingHandCursor);
+        connect(b, &QToolButton::clicked, this, fn);
+        return b;
+    };
     search_ = new QLineEdit;
     search_->setObjectName(QStringLiteral("search"));
-    search_->setPlaceholderText(tr("Search downloads"));
+    search_->setPlaceholderText(tr("Search"));
+    search_->setToolTip(tr("Search downloads (Ctrl+K)"));
     search_->setClearButtonEnabled(true);
     search_->setFocusPolicy(Qt::ClickFocus);
-    search_->setMinimumWidth(260);
+    search_->setMinimumWidth(140);
     search_->setMaximumWidth(380);
+    search_->addAction(icon(Icon::Search), QLineEdit::LeadingPosition);
+    new QShortcut(QKeySequence(QStringLiteral("Ctrl+K")), this, [this] {
+        search_->setFocus();
+        search_->selectAll();
+    });
 
     smartBtn_ = new QPushButton;
     smartBtn_->setObjectName(QStringLiteral("smart"));
     smartBtn_->setCheckable(true);
+    smartBtn_->setIcon(icon(Icon::Bolt));
+    smartBtn_->setIconSize(QSize(16, 16));
     smartBtn_->setCursor(Qt::PointingHandCursor);
-    smartBtn_->setMinimumHeight(44);
     smartBtn_->setToolTip(tr("When on, fdl remembers how you downloaded from a site (folder, quality, audio, subtitles) and "
                              "starts by itself when your last choices agree. If it isn't sure, it asks - once."));
-    connect(smartBtn_, &QPushButton::clicked, this, [this](bool on) { setSmart(on); });
+    connect(smartBtn_, &QPushButton::clicked, this, [this](bool on) { client_.setSmart(on); });
 
-    auto* add = new QPushButton(tr("＋  Add download"));
+    auto* add = new QPushButton(tr("Add URL"));
+    add->setIcon(icon(Icon::Plus, true));
+    add->setIconSize(QSize(16, 16));
     add->setObjectName(QStringLiteral("add"));
     add->setProperty("primary", true);
     add->setCursor(Qt::PointingHandCursor);
@@ -270,41 +393,58 @@ void MainWindow::buildUi() {
         showAddDialog(r);
     });
 
-    auto* more = new QToolButton;
-    more->setObjectName(QStringLiteral("tool"));
-    more->setText(QStringLiteral("⚙"));
-    more->setToolTip(tr("Options"));
-    more->setPopupMode(QToolButton::InstantPopup);
-    auto* moreMenu = new QMenu(more);
-    moreMenu->addAction(tr("Options…"), this, [this] { openSettings(SettingsDialog::General); });
-    moreMenu->addAction(tr("Scheduler…"), this, [this] { openSettings(SettingsDialog::Scheduler); });
-    moreMenu->addAction(tr("Clean up leftovers…"), this, &MainWindow::cleanUpLeftovers);
-    more->setMenu(moreMenu);
-
-    hl->addWidget(brand);
-    hl->addSpacing(16);
+    hl->addWidget(tool(Icon::Play, tr("Resume the selected downloads"), [this] {
+        for (auto id : selectedIds()) resumeDownload(id);
+    }));
+    hl->addWidget(tool(Icon::Pause, tr("Pause the selected downloads"), [this] {
+        for (auto id : selectedIds()) pauseDownload(id);
+    }));
+    hl->addWidget(tool(Icon::StopAll, tr("Pause every download"), [this] {
+        for (const auto& r : model_->rows()) pauseDownload(r.rec.id);
+    }));
+    hl->addWidget(tool(Icon::Trash, tr("Remove the selected downloads from the list"), [this] { removeSelected(false); }));
+    hl->addSpacing(8);
     hl->addWidget(search_, 1);
     hl->addStretch(1);
     hl->addWidget(smartBtn_);
+    hl->addSpacing(4);
     hl->addWidget(add);
-    hl->addWidget(more);
-    root->addWidget(header);
+    col->addWidget(header);
 
-    // ---- sidebar ----
-    tree_ = new QTreeWidget;
-    tree_->setObjectName(QStringLiteral("sidebar"));
-    tree_->setHeaderHidden(true);
-    tree_->setIndentation(14);
-    tree_->setUniformRowHeights(true);
-    tree_->setRootIsDecorated(false);
-    tree_->setFocusPolicy(Qt::NoFocus);
-    tree_->setMinimumWidth(180);
-    tree_->setMaximumWidth(240);
-    connect(tree_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* it) {
-        if (!it) return;
-        filter_->set(CategoryFilter::Kind(it->data(0, kKindRole).toInt()), it->data(0, Qt::UserRole + 2).toString());
-        updateEmptyState();
-    });
+    // title row: where we are, and the state chips
+    auto* titleRow = new QHBoxLayout;
+    titleRow->setContentsMargins(22, 8, 18, 6);
+    titleRow->setSpacing(4);
+    auto* titles = new QVBoxLayout;
+    titles->setSpacing(0);
+    title_ = new QLabel(tr("All downloads"));
+    title_->setProperty("heading", true);
+    subtitle_ = new QLabel;
+    subtitle_->setProperty("muted", true);
+    titles->addWidget(title_);
+    titles->addWidget(subtitle_);
+    titleRow->addLayout(titles);
+    titleRow->addStretch(1);
+    const std::pair<CategoryFilter::StateGroup, QString> groups[] = {
+        {CategoryFilter::AnyState, tr("All")}, {CategoryFilter::Active, tr("Active")}, {CategoryFilter::Waiting, tr("Waiting")},
+        {CategoryFilter::Completed, tr("Completed")}, {CategoryFilter::Failed, tr("Failed")}};
+    for (const auto& [g, name] : groups) {
+        auto* chip = new QPushButton(name);
+        chip->setProperty("chip", true);
+        chip->setCheckable(true);
+        chip->setCursor(Qt::PointingHandCursor);
+        chip->setChecked(g == CategoryFilter::AnyState);
+        chip->setProperty("label", name);
+        chip->setProperty("group", int(g));
+        connect(chip, &QPushButton::clicked, this, [this, g = g] {
+            for (auto* c : chips_) c->setChecked(c->property("group").toInt() == int(g));
+            filter_->setGroup(g);
+            updateEmptyState();
+        });
+        chips_.push_back(chip);
+        titleRow->addWidget(chip);
+    }
+    col->addLayout(titleRow);
 
     // ---- the list ----
     filter_ = new CategoryFilter(this);
@@ -351,53 +491,55 @@ void MainWindow::buildUi() {
     connect(view_, &QListView::customContextMenuRequested, this, &MainWindow::contextMenu);
     connect(new QShortcut(QKeySequence::Delete, view_), &QShortcut::activated, this, [this] { removeSelected(false); });
 
-    empty_ = new QLabel(tr("Nothing here yet.\nClick “Add download”, copy a link, or send a video from your browser."));
+    empty_ = new QLabel(tr("Nothing here yet.\nClick “Add URL”, copy a link, or send a video from your browser."));
     empty_->setAlignment(Qt::AlignCenter);
     empty_->setProperty("muted", true);
 
-    // ---- actions over the list ----
-    auto tool = [this](const QString& text, const QString& tip, auto fn) {
-        auto* b = new QToolButton;
-        b->setObjectName(QStringLiteral("tool"));
-        b->setText(text);
-        b->setToolTip(tip);
-        connect(b, &QToolButton::clicked, this, fn);
-        return b;
-    };
-    auto* bar = new QHBoxLayout;
-    bar->setContentsMargins(10, 8, 10, 0);
-    bar->setSpacing(2);
-    bar->addWidget(tool(tr("▶  Resume"), tr("Resume the selected downloads"), [this] {
-        for (auto id : selectedIds()) resumeDownload(id);
-    }));
-    bar->addWidget(tool(tr("❚❚  Pause"), tr("Pause the selected downloads"), [this] {
-        for (auto id : selectedIds()) pauseDownload(id);
-    }));
-    bar->addWidget(tool(tr("■  Pause all"), tr("Pause every download"), [this] {
-        for (const auto& r : model_->rows()) pauseDownload(r.rec.id);
-    }));
-    bar->addWidget(tool(tr("🗑  Remove"), tr("Remove the selected downloads from the list"), [this] { removeSelected(false); }));
-    bar->addStretch(1);
+    auto* listPane = new QWidget;
+    auto* ll = new QVBoxLayout(listPane);
+    ll->setContentsMargins(0, 0, 0, 0);
+    ll->setSpacing(0);
+    ll->addWidget(view_, 1);
+    ll->addWidget(empty_, 1);
 
-    auto* right = new QWidget;
-    auto* rl = new QVBoxLayout(right);
-    rl->setContentsMargins(0, 0, 0, 0);
-    rl->setSpacing(0);
-    rl->addLayout(bar);
-    rl->addWidget(view_, 1);
-    rl->addWidget(empty_, 1);
-
-    auto* split = new QSplitter;
-    split->addWidget(tree_);
-    split->addWidget(right);
-    split->setStretchFactor(1, 1);
+    detail_ = new DetailPane;
+    detail_->setMinimumHeight(170);
+    detail_->hide();
+    connect(detail_, &DetailPane::wantsHeight, this, [this](int want) {
+        const int total = split_->height();
+        const int pane = std::min(want, std::max(190, total * 58 / 100));
+        if (detail_->height() >= pane) return;  // never shrink what the user may have set
+        split_->setSizes({std::max(120, total - pane), pane});
+    });
+    connect(detail_, &DetailPane::expandToggled, this, [this](bool expanded) {
+        const int total = split_->height();
+        const int pane = expanded ? total * 80 / 100 : std::clamp(detail_->desiredHeight(detail_->width()), 190, std::max(190, total * 58 / 100));
+        split_->setSizes({std::max(120, total - pane), pane});
+    });
+    auto* split = new QSplitter(Qt::Vertical);
+    split_ = split;
+    split->addWidget(listPane);
+    split->addWidget(detail_);
+    split->setStretchFactor(0, 1);
     split->setChildrenCollapsible(false);
-    root->addWidget(split, 1);
+    col->addWidget(split, 1);
+    root->addWidget(content, 1);
     setCentralWidget(central);
 
+    // The selected download's details under the list (one download; several = none).
+    connect(view_->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { showDetail(); });
+
+    // ---- status bar: speed and counts, free space, the engine ----
     status_ = new QLabel(tr("Idle"));
+    status_->setContentsMargins(14, 0, 0, 0);
+    disk_ = new QLabel;
+    disk_->setProperty("pill", true);
+    engine_ = new QLabel(tr("Engine ready"));
+    engine_->setProperty("pill", true);
     statusBar()->setSizeGripEnabled(false);
-    statusBar()->addPermanentWidget(status_);
+    statusBar()->addWidget(status_, 1);
+    statusBar()->addPermanentWidget(disk_);
+    statusBar()->addPermanentWidget(engine_);
     rebuildCategoryTree();
     syncSmartUi();
     updateEmptyState();
@@ -405,12 +547,30 @@ void MainWindow::buildUi() {
     connect(model_, &DownloadModel::rowChanged, this, [this](DownloadId id) {
         if (auto dlg = progress_.value(id))
             if (auto* r = model_->find(id)) dlg->update(r->info);
+        if (detail_->id() == id) showDetail();
     });
     connect(model_, &QAbstractItemModel::rowsInserted, this, [this] {
         filter_->sort(DownloadModel::Added, Qt::DescendingOrder);
         updateEmptyState();
     });
-    connect(model_, &QAbstractItemModel::rowsRemoved, this, &MainWindow::updateEmptyState);
+    connect(model_, &QAbstractItemModel::rowsRemoved, this, [this] {
+        updateEmptyState();
+        showDetail();
+    });
+}
+
+void MainWindow::showDetail() {
+    auto sel = selectedIds();
+    const Row* r = sel.size() == 1 ? model_->find(sel.front()) : nullptr;
+    const DownloadId before = detail_->id();
+    const bool wasHidden = detail_->isHidden();
+    detail_->setRow(r);
+    if (r && (wasHidden || detail_->id() != before)) {
+        // A different download: room for all its connections, but the list keeps most of the window.
+        const int pane = std::clamp(detail_->desiredHeight(detail_->width()), 190, std::max(190, split_->height() * 58 / 100));
+        split_->setSizes({std::max(120, split_->height() - pane), pane});
+    }
+    if (detail_->id() != before) watchOpenDialogs();  // the daemon sends segments for the selected one
 }
 
 // Folders of the latest downloads, newest first: the drop-down's "Recent folders".
@@ -431,54 +591,82 @@ void MainWindow::updateEmptyState() {
     view_->setVisible(!none);
 }
 
-// Row counts next to the sidebar entries.
+// Counts on the sidebar entries and the chips, the title, the status bar.
 void MainWindow::updateCounts() {
-    int all = 0, unfinished = 0, finished = 0, queued = 0;
+    int all = 0, active = 0, waiting = 0, done = 0, failed = 0, shown = 0, downloading = 0;
     QHash<QString, int> perCategory;
+    double speed = 0;
+    int queued = 0;
     for (const auto& r : model_->rows()) {
         ++all;
-        if (r.info.state == State::Completed) ++finished;
-        else ++unfinished;
+        switch (CategoryFilter::groupOf(r.info.state)) {
+        case CategoryFilter::Active: ++active; break;
+        case CategoryFilter::Waiting: ++waiting; break;
+        case CategoryFilter::Completed: ++done; break;
+        case CategoryFilter::Failed: ++failed; break;
+        default: break;
+        }
+        if (r.info.state == State::Downloading) {
+            ++downloading;
+            speed += r.info.speed;
+        }
         if (r.info.state == State::Queued) ++queued;
         ++perCategory[QString::fromStdString(r.rec.category)];
     }
-    auto walk = [&](auto&& self, QTreeWidgetItem* it) -> void {
-        int n = 0;
-        switch (CategoryFilter::Kind(it->data(0, kKindRole).toInt())) {
-        case CategoryFilter::All: n = all; break;
-        case CategoryFilter::Unfinished: n = unfinished; break;
-        case CategoryFilter::Finished: n = finished; break;
-        case CategoryFilter::Queued: n = queued; break;
-        case CategoryFilter::Category: n = perCategory.value(it->data(0, Qt::UserRole + 2).toString()); break;
-        }
-        QString text = it->data(0, Qt::UserRole + 3).toString() + (n ? QStringLiteral("   %1").arg(n) : QString());
-        if (it->text(0) != text) it->setText(0, text);
-        for (int k = 0; k < it->childCount(); ++k) self(self, it->child(k));
-    };
-    for (int k = 0; k < tree_->topLevelItemCount(); ++k) walk(walk, tree_->topLevelItem(k));
+    for (int k = 0; k < tree_->topLevelItemCount(); ++k) {
+        auto* it = tree_->topLevelItem(k);
+        if (it->data(0, SidebarDelegate::SectionRole).toBool()) continue;
+        int n = CategoryFilter::Kind(it->data(0, kKindRole).toInt()) == CategoryFilter::All
+                    ? all
+                    : perCategory.value(it->data(0, Qt::UserRole + 2).toString());
+        if (it->data(0, SidebarDelegate::CountRole).toInt() != n) it->setData(0, SidebarDelegate::CountRole, n);
+    }
+    const int counts[] = {all, active, waiting, done, failed};
+    for (std::size_t k = 0; k < chips_.size(); ++k) {
+        QString text = chips_[k]->property("label").toString() + (counts[k] ? QStringLiteral("  %1").arg(counts[k]) : QString());
+        if (chips_[k]->text() != text) chips_[k]->setText(text);
+    }
+    shown = filter_->rowCount();
+    if (auto* cur = tree_->currentItem()) title_->setText(cur->text(0));
+    subtitle_->setText(downloading ? tr("%n item(s) · %1 downloading", "", shown).arg(downloading) : tr("%n item(s)", "", shown));
+    status_->setText(downloading ? tr("↓ %1   ·   %2 active%3").arg(humanSpeed(speed)).arg(downloading)
+                                       .arg(queued ? tr("   ·   %1 waiting").arg(queued) : QString())
+                                 : (queued ? tr("%1 waiting").arg(queued) : tr("Idle")));
+    speedCard_->push(speed, downloading);
+    if (tray_) tray_->setToolTip(QStringLiteral("fdl — ") + status_->text());
+}
+
+void MainWindow::updateDisk() {
+    QString dir = QString::fromStdString(settings_.downloadDir.empty() ? defaultDownloadDir().string() : settings_.downloadDir);
+    QStorageInfo st(dir);
+    if (st.isValid() && st.isReady()) disk_->setText(tr("%1 free").arg(humanSize(double(st.bytesAvailable()))));
+    else disk_->clear();
+    disk_->setVisible(!disk_->text().isEmpty());
 }
 
 void MainWindow::rebuildCategoryTree() {
     tree_->clear();
-    auto add = [&](QTreeWidgetItem* parent, const QString& name, CategoryFilter::Kind k, const QString& cat = {},
-                   QStyle::StandardPixmap icon = QStyle::SP_DirIcon) {
-        auto* it = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(tree_);
+    auto add = [&](const QString& name, CategoryFilter::Kind k, const QString& cat = {}, Icon ic = Icon::Folder) {
+        auto* it = new QTreeWidgetItem(tree_);
         it->setText(0, name);
+        it->setIcon(0, icon(ic));
         it->setData(0, kKindRole, int(k));
         it->setData(0, Qt::UserRole + 2, cat);
-        it->setData(0, Qt::UserRole + 3, name);
-        (void)icon;  // plain text entries with counts read cleaner than mixed system icons
         return it;
     };
-    auto* all = add(nullptr, tr("All downloads"), CategoryFilter::All, {}, QStyle::SP_DirHomeIcon);
+    auto* all = add(tr("All downloads"), CategoryFilter::All, {}, Icon::Grid);
+    if (!settings_.categories.empty()) {
+        auto* label = new QTreeWidgetItem(tree_);
+        label->setText(0, tr("CATEGORIES"));
+        label->setData(0, SidebarDelegate::SectionRole, true);
+        label->setFlags(Qt::ItemIsEnabled);
+    }
     for (const auto& c : settings_.categories)
-        add(all, QString::fromStdString(c.name), CategoryFilter::Category, QString::fromStdString(c.name));
-    add(nullptr, tr("Unfinished"), CategoryFilter::Unfinished, {}, QStyle::SP_BrowserReload);
-    add(nullptr, tr("Finished"), CategoryFilter::Finished, {}, QStyle::SP_DialogApplyButton);
-    add(nullptr, tr("Queued"), CategoryFilter::Queued, {}, QStyle::SP_MediaPause);
-    tree_->expandAll();
+        add(QString::fromStdString(c.name), CategoryFilter::Category, QString::fromStdString(c.name),
+            categoryIcon(QString::fromStdString(c.name)));
     tree_->setCurrentItem(all);
     updateCounts();
+    updateDisk();
 }
 
 void MainWindow::buildTray() {
@@ -491,14 +679,18 @@ void MainWindow::buildTray() {
         activateWindow();
     });
     menu->addAction(tr("Add URL…"), this, [this] { showAddDialog({}); });
-    smartAction_ = menu->addAction(tr("Smart downloads"), this, [this](bool on) { setSmart(on); });
+    smartAction_ = menu->addAction(tr("Smart downloads"), this, [this](bool on) { client_.setSmart(on); });
     smartAction_->setCheckable(true);
     smartAction_->setChecked(settings_.smartDownloads);
     menu->addAction(tr("Stop all"), this, [this] {
         for (const auto& r : model_->rows()) pauseDownload(r.rec.id);
     });
     menu->addSeparator();
-    menu->addAction(tr("Quit"), this, &MainWindow::quit);
+    menu->addAction(tr("Close window"), this, &MainWindow::quit);
+    menu->addAction(tr("Quit fdl (stops downloads)"), this, [this] {
+        client_.quitDaemon();
+        quit();
+    });
     tray_->setContextMenu(menu);
     connect(tray_, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason r) {
         if (r != QSystemTrayIcon::Trigger) return;
@@ -513,111 +705,80 @@ void MainWindow::buildTray() {
 }
 
 void MainWindow::applySettings() {
-    applyTheme(*qobject_cast<QApplication*>(QApplication::instance()), QString::fromStdString(settings_.theme));
-    engine_->setSettings(settings_);
-    clipboard_->setEnabled(settings_.monitorClipboard);
+    applyTheme(*qobject_cast<QApplication*>(QApplication::instance()), QString::fromStdString(settings_.theme),
+               QString::fromStdString(settings_.accent));
+    if (themeBtn_) {
+        themeBtn_->setIcon(icon(tokens().dark ? Icon::Sun : Icon::Moon));
+        themeBtn_->setToolTip(tokens().dark ? tr("Switch to the light theme") : tr("Switch to the dark theme"));
+    }
+    clipboard_->setEnabled(settings_.monitorClipboard && !helper_);
     clipboard_->setExtensions(toQStringList(settings_.clipboardExtensions));
 }
 
-void MainWindow::onEngineEvent(const DownloadInfo& info) {
-    if (MediaJob::isPartId(info.id)) {  // hidden stream download of a media job
-        if (auto* job = qobject_cast<MediaJob*>(jobs_.value(MediaJob::parentOf(info.id)))) job->onPartEvent(info);
-        return;
-    }
-    Row* r = model_->find(info.id);
-    if (!r) return;  // removed meanwhile
-    State before = r->rec.state;
-    std::string pathBefore = r->rec.path;
-    model_->apply(info);
-    if (!info.path.empty() && info.path != pathBefore) {
-        r->rec.path = info.path;
-        QFileInfo fi(QString::fromStdString(info.path));
-        r->rec.request.dir = fi.absolutePath().toStdString();
-        r->rec.request.fileName = fi.fileName().toStdString();
-        const Category* c = settings_.categoryFor(r->rec.request.fileName);
-        r->rec.category = c ? c->name : std::string{};
-    }
-    std::string error = info.state == State::Failed ? info.error : std::string{};
-    if (info.state == before && info.path == pathBefore && error == r->rec.error) return;
-    r->rec.error = error;
-
-    if (info.state == State::Completed) r->rec.finishedAt = QDateTime::currentSecsSinceEpoch();
-    persist(*r);
-    filter_->invalidate();
-    if (before != info.state && tray_) {
-        if (info.state == State::Completed && !info.extract.error.empty())
-            tray_->showMessage(tr("Downloaded, but extraction failed"),
-                               QString::fromStdString(info.fileName + ": " + info.extract.error),
-                               QSystemTrayIcon::Warning, 8000);
-        else if (info.state == State::Completed)
-            tray_->showMessage(info.extract.active ? tr("Download complete and extracted") : tr("Download complete"),
-                               QString::fromStdString(info.fileName), QSystemTrayIcon::Information, 5000);
-        else if (info.state == State::Failed)
-            tray_->showMessage(tr("Download failed"),
-                               QString::fromStdString(info.fileName + ": " + info.error),
-                               QSystemTrayIcon::Warning, 8000);
-    }
-}
-
-void MainWindow::persist(const Row& row) {
-    try {
-        store_->upsert(row.rec);
-    } catch (const std::exception& e) {
-        statusBar()->showMessage(tr("Database error: %1").arg(QString::fromUtf8(e.what())), 5000);
-    }
-}
-
-void MainWindow::showAddDialog(const DownloadRequest& prefill, bool silent, bool mediaPrepared, bool browser) {
-    DownloadRequest req = prefill;
-    bool start = true;
-    bool external = !req.handler.empty();
-    if (req.handler == "ytdlp") {
-        req.dir = settings_.dirFor("video.mp4").string();  // the Video category folder
-    } else if (external) {
-        // media: the job picks Video/Music once it knows the format
-        if (req.handler == "media" && !mediaPrepared) return prepareMediaAdd(req, silent, browser);
-    } else if (!silent) {
-        // Smart downloads: a click in the browser is the whole interaction. The folder is
-        // what you chose last time for this kind of file from this site, else the default.
-        const std::string key = Habits::fileKey(req.url);
-        Verdict verdict = habits_.judge({key});
-        if (settings_.smartDownloads && (browser || verdict.confident)) {
-            req.dir = verdict.known ? verdict.choice.dir : std::string{};  // "" = the default folder of its category
-            notifyAuto(QString::fromStdString(fileNameFromUrl(req.url)));
-        } else {
-            if (isHidden() || isMinimized()) showNormal();
-            AddDownloadDialog dlg(settings_, prefill, this);
-            if (verdict.known) dlg.setPreferredDir(verdict.choice.dir);
-            dlg.setRecentFolders(recentFolders());
-            dlg.raise();
-            dlg.activateWindow();
-            if (dlg.exec() != QDialog::Accepted) return;
-            req = dlg.request();
-            start = dlg.startNow();
-            Choice c;
-            c.dir = dlg.dirChanged() ? req.dir : std::string{};
-            c.renamed = dlg.renamed();
-            c.at = QDateTime::currentSecsSinceEpoch();
-            habits_.record(key, c);
-            saveHabits();
+void MainWindow::saveScreenshots(const QString& base) {
+    resize(1180, 760);  // a typical window; the offscreen screen is smaller than the real ones
+    QCoreApplication::processEvents();
+    auto pick = [this](auto&& wanted) {
+        for (int k = 0; k < filter_->rowCount(); ++k) {
+            auto idx = filter_->index(k, 0);
+            if (wanted(idx)) {
+                view_->setCurrentIndex(idx);
+                return true;
+            }
         }
+        return false;
+    };
+    auto settle = [](int ms) {
+        QEventLoop loop;
+        QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+        loop.exec();
+    };
+    auto running = [](const QModelIndex& i) { return State(i.data(DownloadModel::StateRole).toInt()) == State::Downloading; };
+    auto done = [](const QModelIndex& i) { return State(i.data(DownloadModel::StateRole).toInt()) == State::Completed; };
+    // A finished download: its details (a long address among them) must not widen the window.
+    const int w0 = width();
+    if (pick(done)) {
+        settle(800);
+        std::fprintf(stderr, "finished download selected: window width %d -> %d\n", w0, width());
+        grab().save(base + QStringLiteral("-completed.png"));
     }
-    DownloadRecord rec;
-    rec.id = std::max<DownloadId>(store_->nextId(), model_->rows().empty() ? 1 : model_->rows().back().rec.id + 1);
-    req.id = rec.id;
-    req.startPaused = !start;
-    rec.request = req;
-    rec.state = start ? State::Queued : State::Paused;
-    rec.addedAt = QDateTime::currentSecsSinceEpoch();
-    if (!req.fileName.empty())
-        if (const Category* c = settings_.categoryFor(req.fileName)) rec.category = c->name;
-    persist(Row{rec, {}});
-    model_->addRecord(rec);
-    if (external) {
-        resumeDownload(rec.id);
-        return;
-    }
-    engine_->add(req);
+    // A running one: the connections.
+    pick(running);
+    settle(2500);
+    grab().save(base + QStringLiteral("-main.png"));
+    for (const auto& r : model_->rows())
+        if (r.info.state == State::Downloading) {
+            openProgress(r.rec.id);
+            QCoreApplication::processEvents();
+            if (auto dlg = progress_.value(r.rec.id)) {
+                dlg->grab().save(base + QStringLiteral("-progress.png"));
+                for (auto* b : dlg->findChildren<QPushButton*>())
+                    if (b->text().startsWith(QStringLiteral("Details"))) b->click();
+                QEventLoop again;
+                QTimer::singleShot(2500, &again, &QEventLoop::quit);
+                again.exec();
+                dlg->grab().save(base + QStringLiteral("-progress-details.png"));
+            }
+            break;
+        }
+}
+
+void MainWindow::showAndRaise() {
+    helper_ = false;  // somebody wants the window: it stays
+    showNormal();
+    raise();
+    activateWindow();
+}
+
+void MainWindow::onRow(const Row& row) {
+    model_->upsert(row);
+    filter_->invalidate();
+}
+
+void MainWindow::onNotice(const QString& title, const QString& text, bool warning) {
+    statusBar()->showMessage(title + QStringLiteral(": ") + text, 8000);
+    if (tray_ && !isVisible())
+        tray_->showMessage(title, text, warning ? QSystemTrayIcon::Warning : QSystemTrayIcon::Information, warning ? 8000 : 4000);
 }
 
 // Download folders (and every folder a listed download uses), minus what unfinished
@@ -638,168 +799,79 @@ void MainWindow::cleanUpLeftovers() {
     dlg.exec();
 }
 
-void MainWindow::rememberSubtitleChoice(const std::vector<std::string>& languages, const std::string& format) {
-    if (languages == settings_.subtitleLanguages && format == settings_.subtitleFormat) return;
-    settings_.subtitleLanguages = languages;
-    settings_.subtitleFormat = format == "srt" ? "srt" : "vtt";
-    store_->setSetting("settings", nlohmann::json(settings_).dump());
-}
+// ---- questions from the daemon ---------------------------------------------------------------
 
-// Before a video page becomes a download (the lookup is normally cached from the
-// extension's format menu, so this is instant):
-//  * if it is a download already in the list that didn't finish - typically because the
-//    site's links expired - that one continues with the fresh links instead;
-//  * else, if the video offers a choice, ask for the audio language and subtitles.
-void MainWindow::prepareMediaAdd(const DownloadRequest& req, bool silent, bool browser) {
-    auto data = QJsonDocument::fromJson(QByteArray::fromStdString(req.handlerData)).object();
-    QJsonValue cookies = data.value(QStringLiteral("cookies"));
-    MediaResolver::Context ctx{req.referrer, req.userAgent,
-                               cookies.isArray() ? QJsonDocument(cookies.toArray()).toJson(QJsonDocument::Compact).toStdString()
-                                                 : std::string{}};
-    QPointer<MainWindow> self(this);
-    resolver_->resolve(QString::fromStdString(req.url), ctx,
-                       [self, prefill = req, json = data, silent, browser](const std::optional<MediaInfo>& info, const QString&) {
-                           if (!self) return;
-                           DownloadRequest req = prefill;
-                           QJsonObject data = json;
-                           if (info) {
-                               auto target = MediaJob::plannedPath(*info, req, self->settings_);
-                               for (const auto& r : self->model_->rows()) {
-                                   bool same = !target.empty() && r.rec.request.handler == "media" &&
-                                               r.rec.state != State::Completed &&
-                                               (r.rec.path == target.string() ||
-                                                std::filesystem::path(r.rec.request.dir) / r.rec.request.fileName == target);
-                                   if (same) return self->continueMediaDownload(r.rec.id, req);
-                               }
-                           }
-                           if (info) return self->configureMedia(*info, req, data, silent, browser);
-                           self->showAddDialog(req, silent, true);
-                       });
-}
-
-namespace {
-
-// The option to use now for what was chosen before: the same one if it's still offered,
-// else the nearest lower quality in the same container. "" = nothing suitable.
-std::string resolveOption(const std::vector<MediaOption>& options, const std::string& wanted) {
-    if (wanted.empty() || wanted == "auto") return "best";
-    for (const auto& o : options)
-        if (o.id == wanted) return o.id;
-    // "v720-mp4" -> container "mp4", height 720
-    auto dash = wanted.find('-');
-    if (wanted.size() < 3 || wanted[0] != 'v' || dash == std::string::npos) return {};
-    int height = std::atoi(wanted.c_str() + 1);
-    std::string container = wanted.substr(dash);
-    const MediaOption* best = nullptr;
-    for (const auto& o : options)
-        if (o.kind == "video" && o.id.size() > container.size() && o.id.compare(o.id.size() - container.size(), container.size(), container) == 0 &&
-            o.height <= height && (!best || o.height > best->height))
-            best = &o;
-    return best ? best->id : std::string{};
-}
-
-}  // namespace
-
-void MainWindow::configureMedia(const MediaInfo& info, DownloadRequest req, QJsonObject data, bool silent, bool browser) {
-    if (data.take(QStringLiteral("explicit")).toBool()) {  // chosen by the sender
-        req.handlerData = QJsonDocument(data).toJson(QJsonDocument::Compact).toStdString();
-        return showAddDialog(req, silent, true, browser);
-    }
-    const std::string site = data.value(QStringLiteral("site")).toString().toStdString();
-    const Verdict verdict = habits_.judge({site});
-    const auto options = mediaOptions(info);
-    const auto tracks = audioTracks(info);
-    auto hasAudio = [&](const std::string& lang) {
-        return std::any_of(tracks.begin(), tracks.end(), [&](const AudioTrack& t) { return t.language == lang; });
-    };
-    auto offeredSubs = [&](const std::vector<std::string>& wanted) {
-        std::vector<std::string> out;
-        for (const auto& l : wanted)
-            for (const auto& st : info.subtitles)
-                if (sameLanguageTrack(l, st.language)) {
-                    out.push_back(st.language);
-                    break;
-                }
-        return out;
-    };
-
-    const std::string remembered = verdict.known ? resolveOption(options, verdict.choice.format) : std::string{};
-    // From the browser a single click is all: what was chosen last time for the site, else the defaults.
-    const bool automatic = settings_.smartDownloads && !silent && (browser || (verdict.confident && !remembered.empty()));
-
-    Choice chosen;
-    std::string title = data.value(QStringLiteral("title")).toString().toStdString();
-    if (automatic || silent) {
-        if (verdict.known) chosen = verdict.choice;
-        chosen.format = remembered.empty() ? "best" : remembered;
-        if (!hasAudio(chosen.audio)) chosen.audio.clear();
-        if (!verdict.known) {  // nothing learned yet: last used subtitles, as before
-            chosen.subs = settings_.subtitleLanguages;
-            chosen.subFormat = settings_.subtitleFormat;
+void MainWindow::handleAsk(const nlohmann::json& question) {
+    asks_.push_back(question);
+    if (asking_) return;
+    asking_ = true;
+    QTimer::singleShot(0, this, [this] {  // a dialog runs its own event loop: not from inside the socket's handler
+        while (!asks_.empty()) {
+            auto q = std::move(asks_.front());
+            asks_.pop_front();
+            if (q.value("kind", std::string{}) == "media") askMedia(q);
+            else askFile(q);
         }
-        chosen.subs = offeredSubs(chosen.subs);
-        chosen.renamed = false;
-        if (automatic) notifyAuto(QString::fromStdString(title.empty() ? info.title : title));
-    } else {
-        if (isHidden() || isMinimized()) showNormal();
-        MediaDownloadDialog::Defaults d;
-        d.title = title.empty() ? info.title : title;
-        if (verdict.known) d.preselected = verdict.choice;
-        d.subs = verdict.known ? verdict.choice.subs : settings_.subtitleLanguages;
-        d.subFormat = verdict.known && !verdict.choice.subFormat.empty() ? verdict.choice.subFormat : settings_.subtitleFormat;
-        d.smart = settings_.smartDownloads;
-        d.baseFolder = settings_.downloadDir.empty() ? defaultDownloadDir().string() : settings_.downloadDir;
-        if (!remembered.empty()) d.preselected.format = remembered;
-        d.defaultDir = [this, &info](const std::string& option, const std::string& audio) {
-            auto sel = selectMedia(info, option, audio);
-            return settings_.dirFor("media." + (sel ? sel->ext : std::string("mp4"))).string();
-        };
-        MediaDownloadDialog dlg(info, d, this);
-        dlg.setRecentFolders(recentFolders());
-        dlg.raise();
-        dlg.activateWindow();
-        if (dlg.exec() != QDialog::Accepted) return;
-        chosen.format = dlg.option();
-        chosen.audio = dlg.audioLanguage();
-        chosen.subs = dlg.subtitleLanguages();
-        chosen.subFormat = dlg.subtitleFormat();
-        chosen.dir = dlg.dirChanged() ? dlg.dir() : std::string{};
-        chosen.renamed = dlg.renamed();
-        if (chosen.renamed) title = dlg.title();
-        if (!info.subtitles.empty()) rememberSubtitleChoice(chosen.subs, chosen.subFormat);
-    }
-    chosen.at = QDateTime::currentSecsSinceEpoch();
-    if (!silent) {
-        habits_.record(site, chosen);
-        saveHabits();
-    }
-
-    data.insert(QStringLiteral("format"), QString::fromStdString(chosen.format));
-    data.insert(QStringLiteral("audio"), QString::fromStdString(chosen.audio));
-    QJsonArray subs;
-    for (const auto& l : chosen.subs) subs.append(QString::fromStdString(l));
-    data.insert(QStringLiteral("subs"), subs);
-    data.insert(QStringLiteral("subFormat"), QString::fromStdString(chosen.subFormat.empty() ? "vtt" : chosen.subFormat));
-    if (!title.empty()) data.insert(QStringLiteral("title"), QString::fromStdString(title));
-    req.handlerData = QJsonDocument(data).toJson(QJsonDocument::Compact).toStdString();
-    if (!chosen.dir.empty()) req.dir = chosen.dir;
-    showAddDialog(req, silent, true, browser);
+        asking_ = false;
+        // Started only to ask, and nothing else to show: done.
+        if (helper_ && !isVisible()) QTimer::singleShot(1500, this, [this] {
+            if (helper_ && !isVisible() && !asking_) qApp->quit();
+        });
+    });
 }
 
-void MainWindow::saveHabits() { store_->setSetting("habits", habits_.toJson().dump()); }
+void MainWindow::askFile(const nlohmann::json& q) {
+    DownloadRequest prefill = q.at("request").get<DownloadRequest>();
+    AddDownloadDialog dlg(settings_, prefill, isVisible() ? this : nullptr);
+    if (auto preferred = q.value("preferredDir", std::string{}); !preferred.empty()) dlg.setPreferredDir(preferred);
+    dlg.setRecentFolders(recentFolders());
+    dlg.raise();
+    dlg.activateWindow();
+    nlohmann::json a{{"accepted", false}};
+    if (dlg.exec() == QDialog::Accepted)
+        a = {{"accepted", true}, {"request", dlg.request()}, {"startNow", dlg.startNow()},
+             {"dirChanged", dlg.dirChanged()}, {"renamed", dlg.renamed()}};
+    client_.answer(q.value("askId", std::int64_t{0}), a);
+}
 
-void MainWindow::setSmart(bool on) {
-    if (settings_.smartDownloads == on) return syncSmartUi();
-    settings_.smartDownloads = on;
-    store_->setSetting("settings", nlohmann::json(settings_).dump());
-    syncSmartUi();
+void MainWindow::askMedia(const nlohmann::json& q) {
+    const MediaInfo info = mediaInfoFromJson(q.at("info"));
+    MediaDownloadDialog::Defaults d;
+    d.title = q.value("title", info.title);
+    d.preselected = q.at("preselected").get<Choice>();
+    d.subs = q.value("subs", std::vector<std::string>{});
+    d.subFormat = q.value("subFormat", std::string{"vtt"});
+    d.smart = settings_.smartDownloads;
+    d.baseFolder = settings_.downloadDir.empty() ? defaultDownloadDir().string() : settings_.downloadDir;
+    if (auto remembered = q.value("remembered", std::string{}); !remembered.empty()) d.preselected.format = remembered;
+    d.defaultDir = [this, &info](const std::string& option, const std::string& audio) {
+        auto sel = selectMedia(info, option, audio);
+        return settings_.dirFor("media." + (sel ? sel->ext : std::string("mp4"))).string();
+    };
+    MediaDownloadDialog dlg(info, d, isVisible() ? this : nullptr);
+    dlg.setRecentFolders(recentFolders());
+    dlg.raise();
+    dlg.activateWindow();
+    nlohmann::json a{{"accepted", false}};
+    if (dlg.exec() == QDialog::Accepted)
+        a = {{"accepted", true}, {"option", dlg.option()}, {"audio", dlg.audioLanguage()}, {"subs", dlg.subtitleLanguages()},
+             {"subFormat", dlg.subtitleFormat()}, {"dirChanged", dlg.dirChanged()}, {"dir", dlg.dir()},
+             {"renamed", dlg.renamed()}, {"title", dlg.title()}};
+    client_.answer(q.value("askId", std::int64_t{0}), a);
+}
+
+void MainWindow::showAddDialog(const DownloadRequest& prefill) {
+    AddDownloadDialog dlg(settings_, prefill, this);
+    dlg.setRecentFolders(recentFolders());
+    if (dlg.exec() != QDialog::Accepted) return;
+    client_.addConfirmed(dlg.request(), dlg.startNow(), dlg.dirChanged(), dlg.renamed());
 }
 
 void MainWindow::syncSmartUi() {
     if (smartBtn_) {
         QSignalBlocker block(smartBtn_);
         smartBtn_->setChecked(settings_.smartDownloads);
-        smartBtn_->setText(settings_.smartDownloads ? tr("⚡  Smart downloads: ON") : tr("⚡  Smart downloads: OFF"));
+        smartBtn_->setText(settings_.smartDownloads ? tr("Smart: ON") : tr("Smart: OFF"));
     }
     if (smartAction_) {
         QSignalBlocker block(smartAction_);
@@ -807,97 +879,8 @@ void MainWindow::syncSmartUi() {
     }
 }
 
-void MainWindow::notifyAuto(const QString& what) {
-    statusBar()->showMessage(tr("Started automatically: %1").arg(what), 8000);
-    if (tray_ && !isVisible()) tray_->showMessage(tr("Download started"), what, QSystemTrayIcon::Information, 3000);
-}
-
-// The same video again (fresh links from the browser): continue the unfinished download,
-// with the newest choices (quality, audio, subtitles) and the new links and cookies.
-void MainWindow::continueMediaDownload(DownloadId id, const DownloadRequest& fresh) {
-    Row* r = model_->find(id);
-    if (!r) return;
-    if (ExternalJob* job = jobs_.take(id)) {  // its stream URLs are the expired ones
-        job->remove(false);
-        delete job;
-    }
-    auto merged = QJsonDocument::fromJson(QByteArray::fromStdString(r->rec.request.handlerData)).object();
-    const auto now = QJsonDocument::fromJson(QByteArray::fromStdString(fresh.handlerData)).object();
-    for (auto it = now.begin(); it != now.end(); ++it) merged.insert(it.key(), it.value());
-    r->rec.request.url = fresh.url;
-    r->rec.request.referrer = fresh.referrer;
-    r->rec.request.userAgent = fresh.userAgent;
-    r->rec.request.handlerData = QJsonDocument(merged).toJson(QJsonDocument::Compact).toStdString();
-    r->rec.error.clear();
-    persist(*r);
-    statusBar()->showMessage(tr("Continuing %1 with fresh links").arg(QString::fromStdString(r->info.fileName)), 10000);
-    resumeDownload(id);
-}
-
-ExternalJob* MainWindow::externalJob(const Row& row) {
-    const auto& handler = row.rec.request.handler;
-    if (handler != "ytdlp" && handler != "media") return nullptr;
-    auto*& job = jobs_[row.rec.id];
-    if (!job) {
-        DownloadRequest req = row.rec.request;
-        req.id = row.rec.id;
-        if (handler == "media") {
-            job = new MediaJob(req, *engine_, *resolver_, settings_, this);
-        } else {
-            QString dir = QString::fromStdString(req.dir.empty() ? settings_.dirFor("video.mp4").string() : req.dir);
-            job = new YtdlpJob(req, dir, settings_.speedLimit, {QStringLiteral("-N"), QString::number(settings_.connections)}, this);
-        }
-        connect(job, &ExternalJob::updated, this, &MainWindow::onEngineEvent);
-    }
-    return job;
-}
-
-QJsonObject MainWindow::formatsReply(const std::optional<MediaInfo>& info, const QString& error) const {
-    if (!info) return {{"ok", false}, {"error", error}};
-    QJsonArray options;
-    for (const auto& o : mediaOptions(*info))
-        options.append(QJsonObject{{"id", QString::fromStdString(o.id)},
-                                   {"label", QString::fromStdString(o.label)},
-                                   {"kind", QString::fromStdString(o.kind)},
-                                   {"size", double(o.size)}});
-    // Audio languages (only when there's a choice) and subtitles, preselected like the
-    // GUI's tracks dialog would; the menu sends its choice back with "add".
-    QJsonArray audio, subs;
-    auto tracks = audioTracks(*info);
-    std::string preferred = preferredAudioLanguage(tracks);
-    for (std::size_t k = 0; tracks.size() > 1 && k < tracks.size(); ++k)
-        audio.append(QJsonObject{{"id", QString::fromStdString(tracks[k].language)},
-                                 {"label", languageName(tracks[k].language, tracks[k].note)},
-                                 {"selected", preferred.empty() ? k == 0 : tracks[k].language == preferred}});
-    for (const auto& st : info->subtitles) {
-        bool remembered = std::any_of(settings_.subtitleLanguages.begin(), settings_.subtitleLanguages.end(),
-                                      [&](const std::string& l) { return sameLanguageTrack(l, st.language); });
-        subs.append(QJsonObject{{"id", QString::fromStdString(st.language)},
-                                {"label", st.name.empty() ? languageName(st.language) : QString::fromStdString(st.name)},
-                                {"selected", remembered}});
-    }
-    return {{"ok", true},
-            {"title", QString::fromStdString(info->title)},
-            {"duration", info->duration},
-            {"options", options},
-            {"audio", audio},
-            {"subtitles", subs},
-            {"subtitleFormat", QString::fromStdString(settings_.subtitleFormat)}};
-}
-
-void MainWindow::pauseDownload(DownloadId id) {
-    Row* r = model_->find(id);
-    if (!r) return;
-    if (ExternalJob* job = externalJob(*r)) job->stop();
-    else engine_->pause(id);
-}
-
-void MainWindow::resumeDownload(DownloadId id) {
-    Row* r = model_->find(id);
-    if (!r || r->info.state == State::Completed) return;
-    if (ExternalJob* job = externalJob(*r)) job->start();
-    else engine_->resume(id);
-}
+void MainWindow::pauseDownload(DownloadId id) { client_.pause(id); }
+void MainWindow::resumeDownload(DownloadId id) { client_.resume(id); }
 
 QList<DownloadId> MainWindow::selectedIds() const {
     QList<DownloadId> ids;
@@ -913,23 +896,7 @@ void MainWindow::removeSelected(bool deleteFiles) {
         QMessageBox::question(this, tr("Delete files"), tr("Delete %n download(s) and their files from disk?", "", int(ids.size()))) !=
             QMessageBox::Yes)
         return;
-    for (auto id : ids) {
-        Row* r = model_->find(id);
-        if (!r) continue;
-        if (deleteFiles && r->rec.state == State::Completed && !r->rec.path.empty())
-            QFile::remove(QString::fromStdString(r->rec.path));  // not in the engine any more
-        if (!r->rec.request.handler.empty()) {
-            if (ExternalJob* job = jobs_.take(id)) {
-                job->remove(deleteFiles);
-                delete job;
-            }
-        } else {
-            engine_->remove(id, deleteFiles);
-        }
-        store_->remove(id);
-        if (auto dlg = progress_.take(id)) dlg->close();
-        model_->removeId(id);
-    }
+    for (auto id : ids) client_.remove(id, deleteFiles);  // the rows go when the daemon says so
 }
 
 void MainWindow::openProgress(DownloadId id) {
@@ -941,9 +908,20 @@ void MainWindow::openProgress(DownloadId id) {
     auto* dlg = new ProgressDialog(id, this);
     connect(dlg, &ProgressDialog::pauseRequested, this, [this](DownloadId i) { pauseDownload(i); });
     connect(dlg, &ProgressDialog::resumeRequested, this, [this](DownloadId i) { resumeDownload(i); });
+    connect(dlg, &QObject::destroyed, this, [this] { watchOpenDialogs(); });
     progress_[id] = dlg;
+    watchOpenDialogs();
     if (auto* r = model_->find(id)) dlg->update(r->info);
     dlg->show();
+}
+
+// The daemon sends segments and connections only for the downloads whose dialog is open.
+void MainWindow::watchOpenDialogs() {
+    std::vector<DownloadId> ids;
+    for (auto it = progress_.begin(); it != progress_.end(); ++it)
+        if (it.value()) ids.push_back(it.key());
+    if (detail_ && detail_->id() && std::find(ids.begin(), ids.end(), detail_->id()) == ids.end()) ids.push_back(detail_->id());
+    client_.watch(ids);
 }
 
 void MainWindow::openSettings(int page) {
@@ -951,11 +929,7 @@ void MainWindow::openSettings(int page) {
     dlg.showPage(SettingsDialog::Page(page));
     if (dlg.exec() != QDialog::Accepted) return;
     settings_ = dlg.settings();
-    store_->setSetting("settings", nlohmann::json(settings_).dump());
-    if (dlg.forgetHabits()) {
-        habits_ = Habits{};
-        saveHabits();
-    }
+    client_.setSettings(settings_, dlg.forgetHabits());
     applySettings();
     rebuildCategoryTree();
     syncSmartUi();
@@ -989,128 +963,17 @@ void MainWindow::contextMenu(const QPoint& pos) {
     m.exec(view_->viewport()->mapToGlobal(pos));
 }
 
-void MainWindow::handleMessage(const QJsonObject& msg) {
-    auto type = msg.value(QStringLiteral("type")).toString();
-    if (type == QStringLiteral("show")) {
-        showNormal();
-        raise();
-        activateWindow();
-        return;
-    }
-    if (type != QStringLiteral("add")) return;
-    DownloadRequest r;
-    auto str = [&](const char* k) { return msg.value(QLatin1String(k)).toString().toStdString(); };
-    r.url = str("url");
-    r.referrer = str("referrer");
-    // Normal downloads: "a=b; c=d". Media pages: the browser's cookie list for yt-dlp.
-    QJsonValue cookies = msg.value(QStringLiteral("cookies"));
-    if (cookies.isString()) r.cookies = cookies.toString().toStdString();
-    r.userAgent = str("userAgent");
-    r.fileName = sanitizeFileName(str("fileName"));
-    auto handler = str("handler");
-    r.handler = handler == "ytdlp" || handler == "media" ? handler : "";
-    if (r.handler == "media") {
-        // The extension doesn't pick a quality or tracks: the app decides (see configureMedia).
-        // `site` identifies where the video is from, for what fdl has learned about it.
-        std::string page = str("pageUrl");
-        if (page.empty()) page = r.referrer;
-        if (page.empty()) page = r.url;
-        QJsonObject data{{"format", msg.value(QStringLiteral("format")).toString(QStringLiteral("auto"))},
-                         {"title", msg.value(QStringLiteral("title")).toString()},
-                         {"site", QString::fromStdString(Habits::siteKey(page))},
-                         {"cookies", cookies.isArray() ? cookies : QJsonArray{}}};
-        // A sender that names the format (scripts, the CLI) has decided: no questions, no learning.
-        const QString format = data.value(QStringLiteral("format")).toString();
-        if (!format.isEmpty() && format != QStringLiteral("auto")) {
-            data.insert(QStringLiteral("explicit"), true);
-            for (const auto& key : {QStringLiteral("audio"), QStringLiteral("subs"), QStringLiteral("subFormat")})
-                if (msg.contains(key)) data.insert(key, msg.value(key));
-            if (msg.contains(QStringLiteral("subs"))) {
-                std::vector<std::string> langs;
-                for (const auto& l : msg.value(QStringLiteral("subs")).toArray()) langs.push_back(l.toString().toStdString());
-                rememberSubtitleChoice(langs, msg.value(QStringLiteral("subFormat")).toString(QStringLiteral("vtt")).toStdString());
-            }
-        }
-        r.handlerData = QJsonDocument(data).toJson(QJsonDocument::Compact).toStdString();
-    }
-    for (const auto& h : msg.value(QStringLiteral("headers")).toArray()) r.headers.push_back(h.toString().toStdString());
-    if (r.url.empty()) return;
-    showAddDialog(r, msg.value(QStringLiteral("silent")).toBool(), false, str("source") == "browser");
-}
-
-void MainWindow::listen(QLocalServer* server) {
-    connect(server, &QLocalServer::newConnection, this, [this, server] {
-        while (QLocalSocket* sock = server->nextPendingConnection()) {
-            connect(sock, &QLocalSocket::disconnected, sock, &QObject::deleteLater);
-            connect(sock, &QLocalSocket::readyRead, this, [this, sock] {
-                while (sock->canReadLine()) {
-                    auto line = sock->readLine(1 << 20);
-                    auto doc = QJsonDocument::fromJson(line);
-                    auto type = doc.object().value(QStringLiteral("type")).toString();
-                    auto o = doc.object();
-                    auto session = [&o] {  // the browser session the page was opened in
-                        return MediaResolver::Context{
-                            o.value(QStringLiteral("referrer")).toString().toStdString(),
-                            o.value(QStringLiteral("userAgent")).toString().toStdString(),
-                            o.value(QStringLiteral("cookies")).isArray()
-                                ? QJsonDocument(o.value(QStringLiteral("cookies")).toArray()).toJson(QJsonDocument::Compact).toStdString()
-                                : std::string{}};
-                    };
-                    if (type == QStringLiteral("smart")) {  // the extension's switch
-                        if (o.contains(QStringLiteral("value"))) setSmart(o.value(QStringLiteral("value")).toBool());
-                        sock->write(QJsonDocument(QJsonObject{{"ok", true}, {"value", settings_.smartDownloads}}).toJson(QJsonDocument::Compact) + '\n');
-                        sock->flush();
-                        continue;
-                    }
-                    if (type == QStringLiteral("prefetch")) {
-                        // The browser saw a video: look its formats up now, so the menu opens at once.
-                        resolver_->prefetch(o.value(QStringLiteral("url")).toString(), session());
-                        sock->write(QJsonDocument(QJsonObject{{"ok", true}}).toJson(QJsonDocument::Compact) + '\n');
-                        sock->flush();
-                        continue;
-                    }
-                    if (type == QStringLiteral("formats")) {
-                        // Slow (yt-dlp) unless prefetched: answer asynchronously on the same socket.
-                        QPointer<QLocalSocket> s(sock);
-                        resolver_->resolve(o.value(QStringLiteral("url")).toString(), session(),
-                                           [this, s](const std::optional<MediaInfo>& info, const QString& err) {
-                                               if (!s) return;
-                                               s->write(QJsonDocument(formatsReply(info, err)).toJson(QJsonDocument::Compact) + '\n');
-                                               s->flush();
-                                           });
-                        continue;
-                    }
-                    QJsonObject reply{{"ok", true}};
-                    auto handler = doc.object().value(QStringLiteral("handler")).toString();
-                    if ((handler == QStringLiteral("ytdlp") || handler == QStringLiteral("media")) &&
-                        YtdlpJob::executable().isEmpty())
-                        reply = {{"ok", false},
-                                 {"error", "yt-dlp is not installed; fdl needs it for streaming players"}};
-                    sock->write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n');
-                    if (!reply.value(QStringLiteral("ok")).toBool()) continue;
-                    sock->flush();
-                    // Defer: handleMessage may open a modal dialog.
-                    if (doc.isObject())
-                        QTimer::singleShot(0, this, [this, obj = doc.object()] { handleMessage(obj); });
-                }
-            });
-        }
-    });
-}
-
 void MainWindow::closeEvent(QCloseEvent* e) {
-    if (!quitting_ && tray_ && tray_->isVisible()) {
-        hide();  // keep running in the tray
-        e->ignore();
-        return;
-    }
+    QSettings(QStringLiteral("fdl"), QStringLiteral("fdl")).setValue(QStringLiteral("window/geometry"), saveGeometry());
+    // The window is only a view: closing it leaves the downloads running in the daemon.
     e->accept();
+    quitting_ = true;
+    qApp->quit();
 }
 
 void MainWindow::quit() {
     quitting_ = true;
     close();
-    qApp->quit();
 }
 
 }  // namespace fdl

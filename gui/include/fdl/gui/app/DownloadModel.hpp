@@ -6,14 +6,9 @@
 
 #include <vector>
 
-#include "fdl/storage/Store.hpp"
+#include "fdl/service/Row.hpp"
 
 namespace fdl {
-
-struct Row {
-    DownloadRecord rec;  // persisted part
-    DownloadInfo info;   // live part from the engine
-};
 
 class DownloadModel : public QAbstractTableModel {
     Q_OBJECT
@@ -28,9 +23,8 @@ public:
     QVariant data(const QModelIndex& index, int role) const override;
     QVariant headerData(int section, Qt::Orientation o, int role) const override;
 
-    void addRecord(const DownloadRecord& r);
-    // Merges an engine event into the row; returns the row (nullptr if unknown id).
-    Row* apply(const DownloadInfo& i);
+    // Adds the row, or replaces the one with the same id.
+    void upsert(const Row& r);
     void removeId(DownloadId id);
 
     Row* find(DownloadId id);

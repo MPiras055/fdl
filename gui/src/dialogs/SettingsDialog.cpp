@@ -101,6 +101,13 @@ SettingsDialog::SettingsDialog(const Settings& s, QWidget* parent) : QDialog(par
     theme_->addItem(tr("Dark"), QStringLiteral("dark"));
     theme_->setCurrentIndex(std::max(0, theme_->findData(QString::fromStdString(s.theme))));
     gf->addRow(tr("Appearance:"), theme_);
+    accent_ = new QComboBox;
+    for (const auto& [name, label] : {std::pair{"blue", tr("Blue")}, {"violet", tr("Violet")}, {"cyan", tr("Cyan")},
+                                      {"emerald", tr("Emerald")}, {"amber", tr("Amber")}, {"rose", tr("Rose")},
+                                      {"graphite", tr("Graphite")}})
+        accent_->addItem(label, QString::fromLatin1(name));
+    accent_->setCurrentIndex(std::max(0, accent_->findData(QString::fromStdString(s.accent))));
+    gf->addRow(tr("Accent colour:"), accent_);
     gf->addRow(smart_);
     gf->addRow(forget);
     gf->addRow(tr("Max connections per download:"), conns_);
@@ -191,6 +198,7 @@ Settings SettingsDialog::settings() const {
     s.adaptiveConnections = adaptive_->isChecked();
     s.smartDownloads = smart_->isChecked();
     s.theme = theme_->currentData().toString().toStdString();
+    s.accent = accent_->currentData().toString().toStdString();
     s.autoExtract = extract_->isChecked();
     s.deleteArchiveAfterExtract = deleteArchive_->isChecked();
     s.extractThreads = extractThreads_->value();

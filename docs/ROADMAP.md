@@ -119,6 +119,76 @@ needs a hosted service.
 2. A feature ships only with a test (engine: unit/integration; app: offscreen smoke test).
 3. After each phase: update this file, the README and the benchmark table.
 
+## Plan — extension-first, headless engine, torrents (24 November 2026)
+
+Direction set by the owner: most people rarely open a download manager, so the browser
+extension is the main surface. The engine runs headless; the window is something you open to
+see more. Magnet links and `.torrent` files come too. Ideas borrowed from the Prism review
+(`prism/`, MIT) are marked ★.
+
+**E0 (done) Compact engine tables.** `SegmentTable`: 16 bytes a segment, sorted and tiling
+(start = previous end + 1), finished neighbours merged, so the table holds ~2 entries per
+connection however often a file is split. `SpeedMeter` is a fixed ring (no `std::deque`).
+The disk queue merges interleaved writes (look-back of 32 jobs, never past a barrier), starts
+buffers at 128 KiB instead of 1 MiB and recycles four. The network loop no longer builds a
+`deque` per iteration. Measured on a 96 MB, 16-connection run: allocation calls 10 808 → 7 858
+(−27 %), peak heap 3.80 → 1.47 MB (−61 %). About 3 300 of the rest are OpenSSL/curl start-up.
+
+**E1 (M) Remaining allocation sites.** `HlsTransfer` keeps per-fragment vectors and a body
+string per fragment; `Engine::emit` builds a `DownloadInfo` with four strings per event — send
+a compact diff (id, state, bytes, speed) and the full info only on change, and only build
+segment/connection lists while a details window is open.
+
+**H1 (done) The daemon: `fdl-daemon`.** `fdl_core` already has no Qt. The daemon owns the engine,
+the SQLite store, habits and settings, and listens on a local socket (JSON lines, versioned).
+The native-messaging host talks to it directly, so a click never needs the window.
+Media (yt-dlp/ffmpeg) jobs are Qt code in `gui/src/media` today; they move to core first (H0).
+**H0 (done)** Move `MediaJob`, `YtdlpJob`, `MediaResolver` and cookie handling out of Qt
+(`QProcess` → `platform/Process`), keeping their tests green.
+**H2 (done)** The window becomes a client: the model fills from daemon events; it can be
+closed and reopened with no download interrupted. Start the daemon on demand from the host
+(and as a systemd user service / login item), one instance per user.
+**H3 (done, partly)** Notifications when no window is open (`notify-send` / `osascript`; Windows is a stub). Still open: buttons on them — "Downloading…", "Done — Open / Show
+in folder" (the GUI's S6).
+**H4 (done, unverified in a real browser) Replace the browser's download panel.** The extension shows the live list in its popup
+(speed, progress, pause/cancel) and hides the browser's own download shelf/bubble where the
+browser allows it (to verify per browser: `downloads.setUiOptions` / `setShelfEnabled`).
+"Open fdl" jumps to the details window. ★ Fail open: if the daemon can't be reached the browser
+downloads normally.
+
+**T0 (S) Choose the torrent library.** Recommended: libtorrent-rasterbar (BSD, what qBittorrent
+uses; Fedora `rb_libtorrent-devel`). It is not installed here and there is no sudo, so either
+install it, or fetch it with CMake (needs Boost headers, which exist). Writing our own client is
+out of the question. It runs inside the daemon, behind a `TorrentTransfer` with the same
+`Transfer` concept as HTTP/HLS, so queues, limits, the list and the extension treat it alike.
+**T1 (L)** Magnet/`.torrent` add (extension link capture for `magnet:` and `.torrent`, drag and
+drop, paste), file picker, progress/peers/ratio, seeding rules (stop at ratio/time, off by
+default), DHT/PEX/LSD, port and encryption settings, resume through libtorrent's own fast-resume.
+**T2 (M)** Per-torrent and global limits through the existing `Limiter`; share the host connection
+budget so a torrent doesn't starve browser downloads.
+
+**Order:** H0 → H1 → H2 → H3 → H4, with T0/T1 once H1 exists (the torrent engine belongs in the
+daemon, so building it before would mean building it twice). E1 anywhere.
+
+**U1 (done) The window rework, borrowing Prism's ideas** (24 November 2026). Token-based
+palette (`gui/ui/Theme.hpp`: surfaces, text, status colours, a spectrum of 8 for
+connections), seven accent colours (Settings → Appearance), sidebar with section labels,
+right-aligned counts and a total-speed card with a one-minute sparkline, a title row with
+state chips (All / Active / Waiting / Completed / Failed), a detail pane under the list for
+the selected download (Connections with the file map, Speed, Info; the daemon sends its
+segments only while it is selected), per-connection colours that stay with a connection
+until it ends, Ctrl+K search, and a status bar with free disk space and the engine's state.
+One drawn line-icon set (`gui/ui/Icons.hpp`, no emoji, follows theme and accent), a logo, category
+icons and a selected-item bar in the sidebar, Options and a theme toggle in its footer. The window
+opens sized to the screen (it used to be 1180x740 with a 1147 px minimum width), remembers its
+geometry, and the progress dialog never grows taller than the screen. Addresses, paths and
+errors are shown in `ElidedLabel`s (a plain word-wrapped label asks for the width of its longest
+word: a 700-character signed URL made the window 5359 px wide). The connection list uses up to
+three columns, the panel sizes itself to the connections and has an expand button.
+`tests/tools/screenshots.py` renders the window in both themes against an isolated daemon
+for review. Still open from the Prism list: mini window, drop zone, "Later" split button,
+duplicate handling, Trash, batch URL patterns, browser-integration status/repair page.
+
 ## Checklist
 
 Item numbers refer to the sections below (F = feature, B = bug/robustness, Q = code

@@ -17,9 +17,15 @@ if(Python3_FOUND)
   set_tests_properties(integration PROPERTIES TIMEOUT 600)
 endif()
 
+if(Python3_FOUND AND TARGET fdl-daemon)
+  add_test(NAME daemon_e2e
+           COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/integration/daemon_e2e.py ${PROJECT_BINARY_DIR})
+  set_tests_properties(daemon_e2e PROPERTIES TIMEOUT 300)
+endif()
+
 find_program(FFMPEG ffmpeg)
 find_program(FFPROBE ffprobe)
-if(Python3_FOUND AND TARGET fdl-gui AND FFMPEG AND FFPROBE)
+if(Python3_FOUND AND TARGET fdl-daemon AND FFMPEG AND FFPROBE)
   add_test(NAME media_e2e
            COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/integration/media_e2e.py ${PROJECT_BINARY_DIR})
   set_tests_properties(media_e2e PROPERTIES TIMEOUT 300)

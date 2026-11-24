@@ -4,16 +4,16 @@
 #include <QPointer>
 #include <QStringList>
 
+#include <deque>
+#include <vector>
 #include <memory>
 
-#include "fdl/engine/Engine.hpp"
-#include "fdl/media/Media.hpp"
-#include "fdl/model/Habits.hpp"
-#include "fdl/storage/Store.hpp"
+#include <nlohmann/json.hpp>
 
-class QJsonObject;
+#include "fdl/model/Download.hpp"
+#include "fdl/model/Settings.hpp"
+
 class QLabel;
-class QLocalServer;
 class QSortFilterProxyModel;
 class QAction;
 class QLineEdit;
@@ -21,37 +21,36 @@ class QListView;
 class QPushButton;
 class QSystemTrayIcon;
 class QTreeWidget;
+class QToolButton;
+class QSplitter;
 
 namespace fdl {
 
+class Client;
 class ClipboardWatcher;
 class DownloadModel;
 class ProgressDialog;
-class ExternalJob;
-class MediaResolver;
 class CategoryFilter;
+class DetailPane;
+class SpeedCard;
 struct Row;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
-    MainWindow(std::unique_ptr<Store> store, QWidget* parent = nullptr);
+    // The window shows what the daemon (behind `client`) tells it and sends it commands.
+    // `helper`: started only to ask a question for the daemon; it quits when it is done.
+    MainWindow(Client& client, bool helper, QWidget* parent = nullptr);
     ~MainWindow() override;
 
-    // Handles one IPC message (from a second instance or fdl-host).
-    void handleMessage(const QJsonObject& msg);
-    void listen(QLocalServer* server);
-    // `mediaPrepared`: a video page already looked up (see prepareMediaAdd).
-    // `browser`: a click in the browser extension - with smart downloads on, no questions.
-    void showAddDialog(const DownloadRequest& prefill, bool silent = false, bool mediaPrepared = false, bool browser = false);
-    void prepareMediaAdd(const DownloadRequest& req, bool silent, bool browser = false);
-    // Decides how a looked-up video is downloaded: by itself when smart downloads know what
-    // to do, else by asking in one dialog. Then adds it.
-    void configureMedia(const MediaInfo& info, DownloadRequest req, QJsonObject data, bool silent, bool browser = false);
-    void setSmart(bool on);
-    void continueMediaDownload(DownloadId id, const DownloadRequest& fresh);
+    void showAndRaise();
+    // A question from the daemon: a download it needs details for (kind "file" or "media").
+    void handleAsk(const nlohmann::json& question);
+    // The Add dialog: for a link typed or pasted here.
+    void showAddDialog(const DownloadRequest& prefill);
     void cleanUpLeftovers();
-    void rememberSubtitleChoice(const std::vector<std::string>& languages, const std::string& format);
+    // Developer tool (`--screenshot`): <base>-main.png, and <base>-progress.png of the first running download.
+    void saveScreenshots(const QString& base);
 
 protected:
     void closeEvent(QCloseEvent* e) override;
@@ -61,28 +60,28 @@ private:
     void buildTray();
     void rebuildCategoryTree();
     void updateCounts();
+    void updateDisk();
+    void showDetail();
     QStringList recentFolders() const;
     void updateEmptyState();
-    void saveHabits();
     void syncSmartUi();
-    void notifyAuto(const QString& what);
     void applySettings();
-    void onEngineEvent(const DownloadInfo& info);
-    void persist(const Row& row);
+    void onRow(const Row& row);
+    void onNotice(const QString& title, const QString& text, bool warning);
+    void askFile(const nlohmann::json& question);
+    void askMedia(const nlohmann::json& question);
     QList<DownloadId> selectedIds() const;
     void removeSelected(bool deleteFiles);
     void pauseDownload(DownloadId id);
     void resumeDownload(DownloadId id);
-    ExternalJob* externalJob(const Row& row);
-    QJsonObject formatsReply(const std::optional<MediaInfo>& info, const QString& error) const;
     void openProgress(DownloadId id);
     void openSettings(int page);
     void contextMenu(const QPoint& pos);
     void quit();
+    void watchOpenDialogs();
 
-    std::unique_ptr<Store> store_;
+    Client& client_;
     Settings settings_;
-    std::unique_ptr<Engine> engine_;
     DownloadModel* model_ = nullptr;
     CategoryFilter* filter_ = nullptr;
     QListView* view_ = nullptr;
@@ -90,16 +89,21 @@ private:
     QLineEdit* search_ = nullptr;
     QPushButton* smartBtn_ = nullptr;
     QAction* smartAction_ = nullptr;
-    Habits habits_;
     QTreeWidget* tree_ = nullptr;
     QLabel* status_ = nullptr;
+    QLabel *title_ = nullptr, *subtitle_ = nullptr, *disk_ = nullptr, *engine_ = nullptr;
+    std::vector<QPushButton*> chips_;
+    SpeedCard* speedCard_ = nullptr;
+    QToolButton* themeBtn_ = nullptr;
+    QSplitter* split_ = nullptr;
+    DetailPane* detail_ = nullptr;
     QSystemTrayIcon* tray_ = nullptr;
     ClipboardWatcher* clipboard_ = nullptr;
     QHash<DownloadId, QPointer<ProgressDialog>> progress_;
-    QHash<DownloadId, ExternalJob*> jobs_;  // yt-dlp / media downloads
-    MediaResolver* resolver_ = nullptr;
     bool quitting_ = false;
-    int ticks_ = 0;
+    bool helper_ = false;
+    bool asking_ = false;
+    std::deque<nlohmann::json> asks_;
 };
 
 }  // namespace fdl

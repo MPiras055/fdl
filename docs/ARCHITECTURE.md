@@ -9,25 +9,42 @@ memory, locks, hot paths) see [ENGINE.md](ENGINE.md).
 ## The big picture
 
 ```
- Browser                              fdl                                       Disk
-┌──────────────┐  native   ┌──────────┐ local   ┌──────────────────────────────┐
-│ extension/   │ messaging │ host/    │ socket  │ gui/  fdl-gui (Qt)           │
-│ background.js├──────────►│ fdl-host ├───────►│  MainWindow ── jobs:         │
-│ content.js   │◄──────────┤          │◄───────┤   MediaJob (video pages)     │
-│ popup.js     │           └──────────┘         │   YtdlpJob (yt-dlp fallback) │
-└──────────────┘                                │        │ uses                │
-                                                │        ▼                     │
-   cli/ fdl-cli ──────────────────────────────►│ core/ fdl_core (no Qt)       │──► files,
-                                                │  Engine: HTTP / HLS transfers│    .part,
-                                                │  Store (SQLite), Settings    │    .fdl.json
-                                                └──────────────────────────────┘
+ Browser                      fdl                                                  Disk
+┌──────────────┐ native ┌──────────┐ local  ┌─────────────────────────────────┐
+│ extension/   │ msgs   │ host/    │ socket │ daemon/ fdl-daemon (Qt Core)    │
+│ background.js├───────►│ fdl-host ├───────►│  service/ Service + Server:     │
+│ popup.js     │◄───────┤          │◄───────┤   smart decisions, habits,      │
+│  (downloads  │        └──────────┘        │   MediaJob / YtdlpJob           │
+│   panel)     │                            │        │ uses                   │
+└──────────────┘     ┌──────────────────┐   │        ▼                        │
+                     │ gui/ fdl-gui     │◄─►│ core/ fdl_core (no Qt)          │──► files,
+                     │ (a window, on    │   │  Engine, Store (SQLite),        │    .part,
+                     │  demand)         │   │  Settings                       │    .fdl.json
+                     └──────────────────┘   └─────────────────────────────────┘
+   cli/ fdl-cli ── uses core/ directly
         external tools: yt-dlp (page → stream URLs), ffmpeg (merge / convert)
 ```
 
+- The **daemon** does everything except drawing: it owns the engine, the database, the
+  media jobs and the smart-download decisions. It is started on demand (by the browser
+  host or the window), keeps downloads going with no window open, and tells you what
+  happens through desktop notifications.
+- The **window** (`fdl-gui`) is a view of the daemon. It connects over the socket, mirrors
+  the list and the settings, and sends commands. Closing it leaves every download running.
+  When the daemon needs a person (a download it has no habit for, the quality of a video)
+  it sends a *question*; with no window open it starts one just to ask, which quits when done.
+- The **extension's popup** is a second, lighter view: live list, pause/resume/remove, open
+  the file or folder, and "Open fdl".
+
 - **`core/`** (`fdl_core`, a static library) does the downloading. It has no Qt and no GUI
   code: the CLI and the tests use it directly.
-- **`gui/`** (`fdl-gui`) is the Qt application: the download list, dialogs, tray, and the
-  *jobs* that drive yt-dlp and ffmpeg around the engine for video pages.
+- **`service/`** (`fdl_service`, Qt Core + Network, no widgets) is the application logic:
+  `Service` (rows, settings, habits, decisions, questions), `Server` (the socket protocol, see
+  `Server.hpp`), `Protocol` (JSON for rows and media), and the *jobs* that drive yt-dlp and
+  ffmpeg around the engine for video pages.
+- **`daemon/`** (`fdl-daemon`) is `Service` + `Server` in a `QCoreApplication`.
+- **`gui/`** (`fdl-gui`) is the Qt Widgets window: list, dialogs, tray. `Client` is its
+  connection to the daemon.
 - **`host/`** (`fdl-host`) is the small bridge the browser starts for native messaging; it
   forwards messages to the running `fdl-gui` over a local socket (and starts it if needed).
 - **`extension/`** is the WebExtension: it intercepts downloads, finds video on pages, and
@@ -183,7 +200,8 @@ in CI yet.
 |------|----------------|-----|
 | `tests/test_core.cpp` (Catch2) | Pure core logic: URLs, segments, controller, store (incl. migrations), settings, HLS parsing / AES, media selection, subtitles, checksums, leftovers | `build/tests/fdl_tests` |
 | `tests/integration.py` | `fdl-cli` against `tests/server.py` (a local server with ranges, throttling, 503s, expiring links): segmented and HLS downloads, kill-and-resume, checksums | `ctest -R integration` |
-| `tests/media_e2e.py` | The whole chain offscreen: extension message → `fdl-host` → `fdl-gui` → fake yt-dlp → engine → ffmpeg; HLS with AES, audio choice, subtitles, failure reasons | `ctest -R media_e2e` |
+| `tests/daemon_e2e.py` | A fake window against the daemon: questions, answers, single window, details on watch, the browser panel's messages, settings, habits | `ctest -R daemon_e2e` |
+| `tests/media_e2e.py` | The whole chain, no display: extension message → `fdl-host` → `fdl-daemon` → fake yt-dlp → engine → ffmpeg; HLS with AES, audio choice, subtitles, failure reasons | `ctest -R media_e2e` |
 
 `ctest --test-dir build --output-on-failure` runs all three.
 

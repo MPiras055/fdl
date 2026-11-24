@@ -94,27 +94,80 @@ TEST_CASE("splitInitial") {
     CHECK(splitInitial(-1, 8, 1).front().end == -1);
 }
 
-TEST_CASE("splitLargest") {
-    auto segs = splitInitial(1000, 2, 1);  // [0,499] [500,999]
-    segs[0].downloaded = 400;               // 100 left
-    segs[1].downloaded = 100;               // 400 left
-    std::size_t idx = 99;
-    auto tail = splitLargest(segs, 10, &idx);
+TEST_CASE("SegmentTable is 16 bytes a segment and splits like before") {
+    CHECK(sizeof(SegmentTable::Span) == 16);
+    SegmentTable t;
+    REQUIRE(t.assign(splitInitial(1000, 2, 1), 1000));  // [0,499] [500,999]
+    t.advance(0, 400);                                   // 100 left
+    t.advance(1, 100);                                   // 400 left
+    CHECK(t.downloaded() == 500);
+    CHECK(t.start(1) == 500);
+    auto tail = t.splitLargest(10, [](std::size_t) { return true; });
     REQUIRE(tail);
-    CHECK(idx == 1);
-    CHECK(segs[1].end == 799);
-    CHECK(tail->start == 800);
-    CHECK(tail->end == 999);
-    segs.push_back(*tail);
+    CHECK(*tail == 2);
+    CHECK(t.end(1) == 799);
+    CHECK(t.start(2) == 800);
+    CHECK(t.end(2) == 999);
+    CHECK(t.downloaded() == 500);  // a split moves no bytes
     std::int64_t remaining = 0;
-    for (auto& s : segs) remaining += s.remaining();
+    for (std::size_t i = 0; i < t.size(); ++i) remaining += t.remaining(i);
     CHECK(remaining == 100 + 200 + 200);
 
-    std::vector<Segment> small{{0, 15, 0}};
-    CHECK_FALSE(splitLargest(small, 10));
-    std::vector<Segment> done{{0, 99, 100}};
-    CHECK(done[0].complete());
-    CHECK_FALSE(splitLargest(done, 1));
+    // Only the segments the caller offers are candidates; too little left is not split.
+    CHECK_FALSE(t.splitLargest(60, [](std::size_t i) { return i == 0; }));  // 100 left < 2 * 60
+    SegmentTable small;
+    REQUIRE(small.assign({{0, 15, 0}}, 16));
+    CHECK_FALSE(small.splitLargest(10, [](std::size_t) { return true; }));
+    SegmentTable done;
+    REQUIRE(done.assign({{0, 99, 100}}, 100));
+    CHECK(done.complete(0));
+    CHECK(done.allComplete());
+}
+
+TEST_CASE("SegmentTable merges finished neighbours and reads any order") {
+    SegmentTable t;
+    // Unsorted input (as an older resume file may be) is put in order.
+    REQUIRE(t.assign({{500, 999, 500}, {0, 249, 250}, {250, 499, 10}}, 1000));
+    CHECK(t.size() == 3);
+    CHECK(t.start(2) == 500);
+    CHECK(t.downloaded() == 760);
+    CHECK_FALSE(t.mergeNext(0));  // segment 1 is not finished
+    t.advance(1, 240);
+    CHECK(t.mergeNext(0));
+    CHECK(t.size() == 2);
+    CHECK(t.start(1) == 500);
+    CHECK(t.end(0) == 499);
+    CHECK(t.mergeNext(0));
+    CHECK(t.size() == 1);
+    CHECK(t.allComplete());
+    CHECK(t.downloaded() == 1000);
+    std::vector<Segment> out;
+    t.snapshot(out);
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].start == 0);
+    CHECK(out[0].end == 999);
+    CHECK(out[0].downloaded == 1000);
+}
+
+TEST_CASE("SegmentTable refuses pieces that do not tile the file") {
+    SegmentTable t;
+    CHECK_FALSE(t.assign({{0, 99, 0}, {101, 199, 0}}, 200));   // a hole
+    CHECK_FALSE(t.assign({{0, 120, 0}, {100, 199, 0}}, 200));  // an overlap
+    CHECK_FALSE(t.assign({{0, 99, 0}}, 200));                  // too short
+    CHECK_FALSE(t.assign({{0, 99, 120}, {100, 199, 0}}, 200)); // more bytes than the piece has
+    CHECK_FALSE(t.assign({}, 200));
+    CHECK(t.size() == 0);
+    t.assignWhole(-1);
+    CHECK(t.end(0) == -1);
+    t.advance(0, 7);
+    t.closeAtPos(0);
+    CHECK(t.complete(0));
+    CHECK(t.downloaded() == 7);
+    t.assignWhole(50);
+    t.advance(0, 20);
+    t.rewind(0);
+    CHECK(t.downloaded() == 0);
+    CHECK(t.pos(0) == 0);
 }
 
 TEST_CASE("Schedule") {
@@ -135,6 +188,16 @@ TEST_CASE("Schedule") {
     CHECK(!s.allows(t));
     t.tm_hour = 9;
     CHECK(s.allows(t));
+}
+
+TEST_CASE("The accent colour survives a round trip and unknown names fall back to blue") {
+    auto s = Settings::defaults();
+    CHECK(s.accent == "blue");
+    s.accent = "rose";
+    CHECK(nlohmann::json(s).get<Settings>().accent == "rose");
+    auto j = nlohmann::json(s);
+    j["accent"] = "chartreuse";
+    CHECK(j.get<Settings>().accent == "blue");
 }
 
 TEST_CASE("Settings categories and JSON round trip") {
@@ -232,6 +295,18 @@ TEST_CASE("SpeedMeter averages over its window and resets on a drop") {
     CHECK(m.bytesPerSecond() == Approx(1000).margin(250));
     m.sample(10, t0 + 11s);  // new stream started
     CHECK(m.bytesPerSecond() == 0);
+}
+
+TEST_CASE("SpeedMeter stays accurate when sampled far more often than it keeps points") {
+    using namespace std::chrono_literals;
+    SpeedMeter m(5s);
+    auto t0 = SpeedMeter::Clock::time_point{};
+    std::int64_t total = 0;
+    for (int ms = 0; ms <= 20000; ms += 10) {  // 100 Hz, a steady 4000 B/s
+        total += 40;
+        m.sample(total, t0 + std::chrono::milliseconds(ms));
+    }
+    CHECK(m.bytesPerSecond() == Approx(4000).margin(200));
 }
 
 TEST_CASE("ConnectionController: slow start, plateau, push-back") {

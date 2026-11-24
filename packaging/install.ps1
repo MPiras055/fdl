@@ -8,7 +8,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-foreach ($b in "fdl-gui.exe", "fdl-host.exe", "fdl-cli.exe") {
+foreach ($b in "fdl-gui.exe", "fdl-daemon.exe", "fdl-host.exe", "fdl-cli.exe") {
   $src = Get-ChildItem -Path $BuildDir -Recurse -Filter $b | Select-Object -First 1
   if (-not $src) { throw "missing $b under $BuildDir - build first" }
   Copy-Item $src.FullName $InstallDir -Force

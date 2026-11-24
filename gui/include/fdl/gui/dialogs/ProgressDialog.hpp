@@ -5,6 +5,7 @@
 #include <chrono>
 #include <deque>
 
+#include "fdl/gui/ui/ConnectionList.hpp"
 #include "fdl/model/Download.hpp"
 
 class QGridLayout;
@@ -12,10 +13,12 @@ class QGroupBox;
 class QLabel;
 class QProgressBar;
 class QPushButton;
-class QTableWidget;
+class QScrollArea;
 class QTimer;
 
 namespace fdl {
+
+class ElidedLabel;
 
 // Map of the whole file: what each segment has downloaded, plus a marker at the write
 // position of every connection that is currently receiving.
@@ -23,7 +26,7 @@ class SegmentBar : public QWidget {
     Q_OBJECT
 public:
     using QWidget::QWidget;
-    void setInfo(std::int64_t size, const std::vector<Segment>& segs, const std::vector<ConnInfo>& conns);
+    void setInfo(std::int64_t size, const std::vector<Segment>& segs, const std::vector<ConnInfo>& conns, const ConnColors& colors);
     QSize sizeHint() const override { return {400, 22}; }
     QSize minimumSizeHint() const override { return {80, 22}; }
 
@@ -34,6 +37,7 @@ private:
     std::int64_t size_ = -1;
     std::vector<Segment> segs_;
     std::vector<ConnInfo> conns_;
+    std::vector<QColor> colors_;  // per segment; invalid = not a live connection
 };
 
 // Steam-style network graph: one bar per second of the transfer rate, newest on the right,
@@ -44,6 +48,11 @@ public:
     static constexpr std::size_t kSeconds = 90;
     explicit SpeedGraph(QWidget* parent = nullptr) : QWidget(parent) { setMinimumHeight(96); }
     void push(double bytesPerSecond);   // call once a second
+    void reset() {
+        samples_.clear();
+        peak_ = 0;
+        update();
+    }
     double average(std::size_t seconds) const;  // over the last `seconds` samples
     QSize sizeHint() const override { return {400, 110}; }
 
@@ -75,7 +84,6 @@ protected:
 private:
     void refresh();
     void tickSecond();
-    void refreshConnections(const DownloadInfo& i);
     void refreshExtraction(const DownloadInfo& i);
     QLabel* makeStat(QGridLayout* grid, int column, const QString& caption);
 
@@ -86,14 +94,17 @@ private:
     QTimer *timer_, *second_;
     SpeedGraph* graph_;
     std::chrono::steady_clock::time_point lastStats_{};
-    QLabel *title_, *status_, *speed_, *eta_, *done_, *conns_, *url_, *resumable_;
+    ElidedLabel *title_, *status_, *url_;
+    QLabel *speed_, *eta_, *done_, *conns_, *resumable_;
     QProgressBar* overall_;
     QWidget* details_;
     SegmentBar* bar_;
-    QTableWidget* table_;
+    ConnectionList* table_;
+    ConnColors colors_;
     QGroupBox* extractBox_;
     QProgressBar* extractBar_;
-    QLabel *extractFile_, *extractFiles_, *extractThreads_, *extractSpeed_, *extractDest_;
+    ElidedLabel *extractFile_, *extractDest_;
+    QLabel *extractFiles_, *extractThreads_, *extractSpeed_;
     QPushButton *toggle_, *detailsBtn_, *openFolder_;
 };
 
