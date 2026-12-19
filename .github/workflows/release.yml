@@ -63,7 +63,7 @@ jobs:
       VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\vcpkg-cache,readwrite
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: vcpkg-cache
           key: vcpkg-${{ runner.os }}-v1
@@ -95,6 +95,11 @@ jobs:
         run: |
           $env:PATH += ";C:\Program Files (x86)\Inno Setup 6"
           powershell -File packaging\windows\build.ps1 -BuildDir build -OutDir dist
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ runner.os }}-v1
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: "dist/*.exe\ndist/*.zip", if-no-files-found: error }
 
