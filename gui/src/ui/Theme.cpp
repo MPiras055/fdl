@@ -335,9 +335,11 @@ void applyTheme(QApplication& app, const QString& mode, const QString& accent) {
         QFont f = app.font();
         if (f.pointSizeF() > 0) f.setPointSizeF(std::max(10.0, f.pointSizeF()));
         app.setFont(f);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
         QObject::connect(app.styleHints(), &QStyleHints::colorSchemeChanged, &app, [&app] {
             if (current == QStringLiteral("system")) apply(app, current, g_accent, nativeDark);
         });
+#endif
         // GNOME announces the switch through gsettings, not through Qt.
         monitor = new QProcess(&app);
         QObject::connect(monitor, &QProcess::readyRead, &app, [&app] {
