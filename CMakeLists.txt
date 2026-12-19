@@ -10,6 +10,10 @@ project(fdl VERSION ${FDL_VERSION_NUMERIC} LANGUAGES CXX)
 add_compile_definitions(FDL_VERSION="${FDL_VERSION_STRING}")  # the full string, pre-release suffix included
 
 
+if(WIN32)
+  add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)  # <windows.h> must not define min()/max() macros
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)  # for clangd & co.: symlink build/compile_commands.json to the root
