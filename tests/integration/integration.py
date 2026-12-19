@@ -245,10 +245,18 @@ class FdlTests(unittest.TestCase):
         self.assertTrue(os.path.exists(out))  # kept for inspection
 
     def test_full_disk_fails_at_once(self):
-        # A sparse 1 PiB file: no test disk can hold it, so preallocation must refuse it
+        # A huge sparse file (1 PiB where allowed): no test disk can hold it, so preallocation must refuse it
         # immediately instead of downloading until the disk is full.
+        # (Some filesystems cap file size, e.g. ext4 at 16 TiB: take the largest they accept.)
         with open(os.path.join(self.src, "huge.bin"), "wb") as f:
-            f.truncate(1 << 50)
+            for bits in (50, 44, 43, 42, 41):
+                try:
+                    f.truncate(1 << bits)
+                    break
+                except OSError:
+                    continue
+            else:
+                self.skipTest("this filesystem cannot make a large sparse file")
         try:
             s = self.server()
             start = time.monotonic()
