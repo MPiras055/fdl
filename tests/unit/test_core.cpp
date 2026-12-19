@@ -972,6 +972,7 @@ TEST_CASE("WorkerPool: stop() drops queued jobs and asks the running one to stop
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
 }
 
+#ifndef _WIN32  // needs POSIX sh / shell-script stand-ins
 TEST_CASE("runProcess: output, exit code, timeout, cancellation") {
     auto sh = platform::findExecutable("sh");
     REQUIRE(!sh.empty());
@@ -1001,6 +1002,7 @@ TEST_CASE("runProcess: output, exit code, timeout, cancellation") {
     CHECK(platform::findExecutable("surely-not-a-real-program-name").empty());
 }
 
+#endif
 TEST_CASE("netscapeCookies") {
     auto text = netscapeCookies(R"([{"domain":"example.com","hostOnly":true,"path":"/","secure":true,"expirationDate":1800000000.5,"name":"sid","value":"a\tb"},
                                     {"domain":"example.org","hostOnly":false,"name":"x","value":"1"},
@@ -1013,6 +1015,7 @@ TEST_CASE("netscapeCookies") {
     CHECK(netscapeCookies("[]").empty());
 }
 
+#ifndef _WIN32  // needs POSIX sh / shell-script stand-ins
 TEST_CASE("MediaLookups: prefetch, cache, fresh lookups, shared runs") {
     auto dir = fs::temp_directory_path() / "fdl-test-lookups";
     fs::remove_all(dir);
@@ -1064,6 +1067,7 @@ TEST_CASE("MediaLookups: prefetch, cache, fresh lookups, shared runs") {
     fs::remove_all(dir);
 }
 
+#endif
 
 #include "fdl/model/Habits.hpp"
 
