@@ -3,7 +3,14 @@
 #include <QApplication>
 #include <QFont>
 #include <QGuiApplication>
+#include <QDir>
+#include <QFile>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPalette>
+#include <QPen>
+#include <QPixmap>
+#include <QStandardPaths>
 #include <QProcess>
 #include <QStyleHints>
 
@@ -74,6 +81,39 @@ Tokens makeTokens(bool dark, const QString& accent) {
     return t;
 }
 
+// Style sheets can't draw check marks or spin arrows, only point at an image: these are drawn
+// once per colour into the cache folder (a 2x bitmap, so they stay sharp on HiDPI).
+enum class Glyph { Check, Up, Down };
+QString glyphUrl(Glyph g, const QColor& color) {
+    QDir dir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+    dir.mkpath(QStringLiteral("."));
+    const char* name = g == Glyph::Check ? "check" : g == Glyph::Up ? "up" : "down";
+    const QString path = dir.filePath(QStringLiteral("glyph-%1-%2.png").arg(QLatin1String(name), color.name().mid(1)));
+    if (!QFile::exists(path)) {
+        QPixmap px(48, 48);
+        px.fill(Qt::transparent);
+        QPainter p(&px);
+        p.setRenderHint(QPainter::Antialiasing);
+        QPen pen(color, g == Glyph::Check ? 5.0 : 4.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        p.setPen(pen);
+        QPainterPath path2;
+        if (g == Glyph::Check) {
+            path2.moveTo(11, 25);
+            path2.lineTo(20, 34);
+            path2.lineTo(37, 14);
+        } else {
+            const double y = g == Glyph::Up ? 31 : 17, d = g == Glyph::Up ? -11 : 11;
+            path2.moveTo(12, y);
+            path2.lineTo(24, y + d);
+            path2.lineTo(36, y);
+        }
+        p.drawPath(path2);
+        p.end();
+        px.save(path);
+    }
+    return QDir::fromNativeSeparators(path);
+}
+
 QString styleSheet(const Tokens& c) {
     auto n = [](const QColor& col) { return col.name(); };
     auto rgba = [](const QColor& col) {
@@ -97,6 +137,7 @@ QLabel[section="true"] { color: %5; font-size: 11px; font-weight: 700; letter-sp
 QLabel[statValue="true"] { font-size: 15px; font-weight: 600; }
 QWidget[card="true"] { background: %2; border: 1px solid %6; border-radius: 10px; }
 QWidget[card="true"] QLabel { background: transparent; border: 0; }
+QWidget[card="true"] QLabel[pill="true"] { border: 1px solid %6; border-radius: 9px; padding: 1px 9px; color: %5; }
 
 QPushButton, QToolButton { background: %7; color: %4; border: 1px solid %6; border-radius: 8px; padding: 7px 16px; }
 QPushButton:hover, QToolButton:hover { background: %9; }
@@ -140,8 +181,28 @@ QTreeWidget#sidebar::item:selected { background: %11; color: %13; font-weight: 6
 QTreeWidget#sidebar::branch, QTreeWidget#sidebar::branch:selected, QTreeWidget#sidebar::branch:hover { background: transparent; image: none; border-image: none; width: 2px; }
 QListView#downloads { background: transparent; border: 0; padding: 4px 14px; }
 
+QCheckBox::indicator, QListView::indicator, QTreeView::indicator, QTableView::indicator {
+  width: 16px; height: 16px; border: 1.5px solid %5; border-radius: 5px; background: %2; }
+QCheckBox::indicator:hover, QListView::indicator:hover, QTreeView::indicator:hover { border-color: %8; }
+QCheckBox::indicator:checked, QListView::indicator:checked, QTreeView::indicator:checked, QTableView::indicator:checked {
+  background: %8; border-color: %8; image: url("%15"); }
+QCheckBox::indicator:disabled, QListView::indicator:disabled, QTreeView::indicator:disabled { border-color: %6; background: %3; }
+QCheckBox:focus { color: %4; }
+QSpinBox, QDoubleSpinBox, QTimeEdit { padding-right: 24px; }
+QSpinBox::up-button, QDoubleSpinBox::up-button, QTimeEdit::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 22px; border: 0; }
+QSpinBox::down-button, QDoubleSpinBox::down-button, QTimeEdit::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 22px; border: 0; }
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow, QTimeEdit::up-arrow { image: url("%16"); width: 10px; height: 10px; }
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow, QTimeEdit::down-arrow { image: url("%17"); width: 10px; height: 10px; }
+QComboBox::down-arrow { image: url("%17"); width: 10px; height: 10px; }
+QLabel[tile="true"] { background: %8; border-radius: 12px; }
+QLabel[subtle="true"] { color: %5; }
+QTreeWidget, QTreeView { background: %2; border: 1px solid %6; border-radius: 8px; selection-background-color: %11; selection-color: %4; padding: 2px; }
+QTreeWidget::item, QTreeView::item { padding: 5px 4px; border-radius: 6px; }
+QPushButton:focus, QToolButton:focus { border-color: %8; }
+QMessageBox { background: %1; }
+QMessageBox QLabel { color: %4; }
 QListWidget { background: %2; border: 1px solid %6; border-radius: 8px; padding: 4px; }
-QListWidget::item { padding: 4px 6px; border-radius: 6px; }
+QListWidget::item { padding: 6px 8px; border-radius: 6px; }
 QListWidget::item:selected { background: %11; color: %4; }
 QTableWidget, QTableView { background: %2; border: 1px solid %6; border-radius: 8px; gridline-color: %6; selection-background-color: %11; selection-color: %4; }
 QHeaderView::section { background: %3; color: %5; border: 0; border-bottom: 1px solid %6; padding: 6px 8px; font-weight: 600; }
@@ -164,6 +225,7 @@ QToolTip { background: %2; color: %4; border: 1px solid %6; padding: 5px 8px; }
 
 QStatusBar { background: %12; color: %5; border-top: 1px solid %6; }
 QStatusBar::item { border: 0; }
+QLabel[error="true"] { color: %14; }
 QLabel[pill="true"] { border: 1px solid %6; border-radius: 9px; padding: 1px 9px; color: %5; }
 
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
@@ -176,7 +238,9 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 )")
         .arg(n(c.window), n(c.base), n(c.alt), n(c.text), n(c.muted))   // %1..%5
         .arg(n(c.border), n(c.base), n(c.accent), n(c.hover), n(c.accentText))  // %6..%10 (%7: button face)
-        .arg(rgba(c.accentSoft), n(c.side), n(accentFg));               // %11 soft, %12 side, %13 accent as text
+        .arg(rgba(c.accentSoft), n(c.side), n(accentFg))               // %11 soft, %12 side, %13 accent as text
+        .arg(n(c.danger))                                             // %14
+        .arg(glyphUrl(Glyph::Check, QColor(c.accentText)), glyphUrl(Glyph::Up, c.muted), glyphUrl(Glyph::Down, c.muted));  // %15..%17
 }
 
 bool gnomeDark(bool* known) {

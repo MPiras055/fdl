@@ -29,13 +29,14 @@ calls = int(open(state).read()) if os.path.exists(state) else 0
 open(state, "w").write(str(calls + 1))
 base = os.environ["FDL_TEST_BASE"]
 url = sys.argv[-1]
-if "expiring-page" in url:
+tag = "b" if "expiring-b" in url else ""  # a second, independent expiring site
+if "expiring-page" in url or "expiring-b" in url:
     # Like some streaming sites: links live for a while, then the stored playlist link is dead too
     # (403) and only a fresh page visit ("visit=2" here) gives working ones.
-    if "visit=1" in url and os.path.exists(state + ".expiring"):
+    if "visit=1" in url and os.path.exists(state + ".expiring" + tag):
         print("ERROR: [generic] 777?token=old: Unable to download webpage: HTTP Error 403: Forbidden", file=sys.stderr)
         sys.exit(1)
-    open(state + ".expiring", "w").write("1")
+    open(state + ".expiring" + tag, "w").write("1")
     hls = os.environ["FDL_TEST_HLS"]
     exp = time.time() + (1.5 if "visit=1" in url else 3600)
     lines = [l if l.startswith("#") or not l.strip() else f"{l}?exp={exp}" for l in open(os.path.join(hls, "video.m3u8")).read().splitlines()]
@@ -313,6 +314,21 @@ def main():
             elif abs(float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
                                            res[1]], capture_output=True, text=True).stdout or 0) - 20) > 0.5:
                 failures.append("continued download is not the full 20 s")
+
+            # 8) Links that expire and whose saved address is dead too, but the page it came from
+            #    still gives fresh ones: the job gets them by itself, with no second click.
+            with sqlite3.connect(db) as c:
+                last = c.execute("select max(id) from downloads").fetchone()[0]
+            r = native(host, {"type": "add", "handler": "media", "url": "https://stream.example/expiring-b?visit=1",
+                              "pageUrl": "https://stream.example/expiring-b?visit=2", "format": "v720-mp4",
+                              "title": "Self Healing", "audio": "", "subs": []})
+            res = wait_for(db, last + 1, 150)
+            print("self-healing:", res)
+            if not r.get("ok") or not res or res[0] != "completed":
+                failures.append(f"links not refreshed through the page: {r} {res}")
+            elif abs(float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                                           res[1]], capture_output=True, text=True).stdout or 0) - 20) > 0.5:
+                failures.append("self-healed download is not the full 20 s")
 
             # 7) Smart downloads: "auto" from the extension, a consistent history for the site:
             #    no dialog (it would block here), the remembered quality and folder are used.

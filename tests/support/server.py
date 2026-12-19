@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static file server with HTTP Range support for fdl's integration tests.
 
-Usage: server.py ROOT [--port N] [--no-range] [--rate BYTES_PER_SEC] [--no-head] [--flaky N] [--hang]
+Usage: server.py ROOT [--burst BYTES] [--port N] [--no-range] [--rate BYTES_PER_SEC] [--no-head] [--flaky N] [--hang]
 Prints the bound port on the first line of stdout.
 """
 import argparse
@@ -14,7 +14,7 @@ import time
 import urllib.parse
 
 
-def make_handler(root, ranges, rate, head, require_referer=None, require_cookie=None, flaky=0, hang=False):
+def make_handler(root, ranges, rate, head, require_referer=None, require_cookie=None, flaky=0, hang=False, latency=0.0, burst=0):
     requests = itertools.count(1)
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -31,6 +31,8 @@ def make_handler(root, ranges, rate, head, require_referer=None, require_cookie=
             return full
 
         def _headers(self, send_body):
+            if latency:
+                time.sleep(latency)  # a CDN's time to first byte
             # Expiring links like YouTube's: "?exp=<unix time>" -> 403 once past.
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             if "exp" in query and float(query["exp"][0]) < time.time():
@@ -97,7 +99,17 @@ def make_handler(root, ranges, rate, head, require_referer=None, require_cookie=
                         self.wfile.write(data)
                         left -= len(data)
                         sent += len(data)
-                        if rate:
+                        if burst and rate:
+                            # A token bucket per *connection*: the first `burst` bytes it carries go
+                            # at full speed, after that it is held to `rate` (whatever request is on it).
+                            self._conn_sent = getattr(self, "_conn_sent", 0) + len(data)
+                            if self._conn_sent > burst:
+                                if not hasattr(self, "_cap_t0"):
+                                    self._cap_t0, self._cap_from = time.monotonic(), burst
+                                ahead = (self._conn_sent - self._cap_from) / rate - (time.monotonic() - self._cap_t0)
+                                if ahead > 0:
+                                    time.sleep(ahead)
+                        elif rate:
                             ahead = sent / rate - (time.monotonic() - t0)
                             if ahead > 0:
                                 time.sleep(ahead)
@@ -127,6 +139,8 @@ def main():
     ap.add_argument("--require-cookie", help="403 unless the Cookie header contains this, e.g. sid=1")
     ap.add_argument("--flaky", type=int, default=0, help="answer every Nth request with 503")
     ap.add_argument("--hang", action="store_true", help="accept requests but never answer")
+    ap.add_argument("--burst", type=int, default=0, help="with --rate: each connection's first BURST bytes are unthrottled")
+    ap.add_argument("--latency", type=float, default=0, help="seconds to wait before answering each request")
     a = ap.parse_args()
     class Server(http.server.ThreadingHTTPServer):
         daemon_threads = True
@@ -136,7 +150,7 @@ def main():
 
     srv = Server(
         ("127.0.0.1", a.port), make_handler(a.root, not a.no_range, a.rate, not a.no_head,
-                                  a.require_referer, a.require_cookie, a.flaky, a.hang))
+                                  a.require_referer, a.require_cookie, a.flaky, a.hang, a.latency, a.burst))
     print(srv.server_address[1], flush=True)
     try:
         srv.serve_forever()

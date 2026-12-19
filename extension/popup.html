@@ -2,70 +2,38 @@
 <html>
 <head>
 <meta charset="utf-8">
-<style>
-  :root { color-scheme: light dark; --accent: #2f6fed; --muted: #6b7280; --line: rgba(128,128,128,.28); }
-  body { font: 13px system-ui, sans-serif; width: 340px; margin: 0; padding: 14px; }
-  h1 { font-size: 15px; margin: 0 0 10px; }
-  #go { display: block; width: 100%; padding: 16px 12px; font: 600 15px system-ui, sans-serif; color: #fff;
-        background: var(--accent); border: 0; border-radius: 12px; cursor: pointer; }
-  #go:hover { filter: brightness(1.08); }
-  #go:disabled { opacity: .6; cursor: default; }
-  #status { margin: 8px 2px 0; min-height: 1.3em; color: var(--muted); }
-  #status.err { color: #d93a3a; }
-  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 2px;
-         border-top: 1px solid var(--line); }
-  .row small { color: var(--muted); display: block; }
-  .switch { position: relative; width: 38px; height: 22px; flex: none; }
-  .switch input { opacity: 0; width: 0; height: 0; }
-  .switch span { position: absolute; inset: 0; background: var(--line); border-radius: 22px; transition: .15s; cursor: pointer; }
-  .switch span::before { content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px;
-                         background: #fff; border-radius: 50%; transition: .15s; }
-  .switch input:checked + span { background: var(--accent); }
-  .switch input:checked + span::before { transform: translateX(16px); }
-  h2 { font-size: 11px; margin: 14px 2px 4px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
-  ul { list-style: none; padding: 0; margin: 0; max-height: 220px; overflow: auto; }
-  li { display: flex; align-items: center; gap: 8px; padding: 6px 2px; border-top: 1px solid var(--line); }
-  li span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  li small { color: var(--muted); }
-  li button { border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 6px; padding: 3px 9px; cursor: pointer; }
-  .muted { color: var(--muted); }
-  #panel h2 { display: flex; justify-content: space-between; align-items: center; }
-  #panel h2 a { color: var(--accent); text-transform: none; letter-spacing: 0; cursor: pointer; font-size: 12px; }
-  #dl { max-height: 260px; }
-  #dl li { display: block; padding: 8px 2px; }
-  .top { display: flex; align-items: center; gap: 6px; }
-  .top b { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-  .bar { height: 4px; background: var(--line); border-radius: 4px; margin: 6px 0 3px; overflow: hidden; }
-  .bar i { display: block; height: 100%; background: var(--accent); }
-  .bar.done i { background: #2e9d62; }
-  .bar.fail i { background: #d93a3a; }
-  .sub { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
-  .ic { border: 0 !important; padding: 2px 6px !important; font-size: 13px; opacity: .75; }
-  .ic:hover { opacity: 1; }
-</style>
+<meta name="color-scheme" content="light dark">
+<link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <h1>fdl</h1>
-  <button id="go">⬇ Download video on this page</button>
-  <div id="status"></div>
+  <header>
+    <div class="brand"><span class="logo" id="logo"></span><b>fdl</b><i class="dot" id="engine" title=""></i></div>
+    <nav class="tools">
+      <button class="tool" id="t-intercept" aria-pressed="true"></button>
+      <button class="tool" id="t-smart" aria-pressed="false"></button>
+      <button class="tool" id="t-site" aria-pressed="true"></button>
+      <span class="sep"></span>
+      <button class="tool" id="open-app"></button>
+    </nav>
+  </header>
+  <div id="status" role="status"></div>
+  <button id="playlist" hidden><span id="pl-ico"></span><span>Download this playlist…</span></button>
 
-  <div id="panel" hidden>
-    <h2><span id="total">Downloads</span><a id="open">Open fdl</a></h2>
+  <div class="tabs" role="tablist">
+    <button id="tab-dl" role="tab" aria-selected="true"><span id="total">Downloads</span></button>
+    <button id="tab-fail" role="tab" aria-selected="false" hidden><span id="fail-ico"></span>Failed<b id="fail-n"></b></button>
+    <a id="clear" hidden>Clear finished</a>
+  </div>
+  <main>
     <ul id="dl"></ul>
-  </div>
+    <ul id="failed" hidden></ul>
+    <p id="empty" class="muted">Nothing yet. Click a download link and fdl takes it from there.</p>
+  </main>
 
-  <div class="row">
-    <div>Smart downloads<small>Repeat how you downloaded before; ask only when unsure</small></div>
-    <label class="switch"><input type="checkbox" id="smart"><span></span></label>
-  </div>
-  <div class="row">
-    <div>Intercept browser downloads<small>Send file downloads to fdl</small></div>
-    <label class="switch"><input type="checkbox" id="intercept"><span></span></label>
-  </div>
-
-  <h2>Detected media files</h2>
-  <ul id="media"></ul>
-  <p id="empty" class="muted">No video or audio detected on this page.</p>
+  <details id="page-media" hidden>
+    <summary><span>On this page</span><small id="media-count"></small></summary>
+    <ul id="media"></ul>
+  </details>
   <script src="popup.js"></script>
 </body>
 </html>

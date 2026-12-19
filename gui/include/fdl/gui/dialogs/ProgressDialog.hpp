@@ -77,6 +77,7 @@ public:
 signals:
     void pauseRequested(fdl::DownloadId id);
     void resumeRequested(fdl::DownloadId id);
+    void showFolderRequested(fdl::DownloadId id);
 
 protected:
     void showEvent(QShowEvent* e) override;

@@ -1,6 +1,8 @@
 #include "fdl/service/Server.hpp"
+#include "fdl/Version.hpp"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QLocalSocket>
@@ -26,6 +28,7 @@ Server::Server(Service& service, QObject* parent) : QObject(parent), service_(se
     connect(&service_, &Service::rowRemoved, this, [this](DownloadId id) { broadcast({{"event", "removed"}, {"id", id}}); });
     connect(&service_, &Service::settingsChanged, this,
             [this] { broadcast({{"event", "settings"}, {"settings", service_.settings()}}); });
+    connect(&service_, &Service::updateChanged, this, [this](const json& status) { broadcast({{"event", "update"}, {"update", status}}); });
     connect(&service_, &Service::ask, this, [this](const json& q) {
         json e = q;
         e["event"] = "ask";
@@ -34,14 +37,34 @@ Server::Server(Service& service, QObject* parent) : QObject(parent), service_(se
             if (it->subscribed && it->sock) return send(it->sock, e);
         launchWindow();  // delivered when the window subscribes
     });
-    connect(&service_, &Service::showWindow, this, [this] {
-        if (subscribers() == 0) return launchWindow();
-        broadcast({{"event", "show"}});
+    // With nothing to do and nobody looking, the engine exits after a while (the setting);
+    // whatever is paused stays on disk, and the browser extension starts it again.
+    idleTimer_ = new QTimer(this);
+    connect(idleTimer_, &QTimer::timeout, this, &Server::checkIdle);
+    idleTimer_->start(15000);
+    connect(&service_, &Service::showWindow, this, [this](qint64 id) {
+        showWindow(id, nullptr);
     });
     connect(&service_, &Service::notice, this, [this](const QString& title, const QString& text, bool warning) {
         if (subscribers() == 0) return platform::desktopNotify(title, text);
         broadcast({{"event", "notice"}, {"title", title.toStdString()}, {"text", text.toStdString()}, {"warning", warning}});
     });
+}
+
+void Server::checkIdle() {
+    const int minutes = service_.settings().idleQuitMinutes;
+    bool looked = showPending_;
+    for (auto it = clients_.begin(); it != clients_.end(); ++it) looked = looked || (it->subscribed && it->visible);
+    if (minutes <= 0 || looked || service_.busy()) {
+        idleSince_ = 0;
+        return;
+    }
+    const std::int64_t now = QDateTime::currentSecsSinceEpoch();
+    if (idleSince_ == 0) idleSince_ = now;
+    if (now - idleSince_ < std::int64_t(minutes) * 60) return;
+    broadcast({{"event", "bye"}});  // tray helpers go with it
+    QTimer::singleShot(300, qApp, &QCoreApplication::quit);
+    idleTimer_->stop();
 }
 
 // The sockets are children of the server and die after our members: let go of them first,
@@ -138,11 +161,23 @@ void Server::dispatch(QLocalSocket* sock, const json& msg) {
         auto rows = json::array();
         for (const auto& [id, r] : service_.rows()) rows.push_back(rowToJson(r, false));
         send(sock, {{"event", "snapshot"}, {"rows", rows}, {"settings", service_.settings()}});
+        if (const json u = service_.updateStatus(); u.value("phase", std::string{}) != "idle") send(sock, {{"event", "update"}, {"update", u}});
+        if (showPending_) {  // somebody asked for the window while it was starting
+            send(sock, {{"event", "show"}, {"id", showId_}});
+            showPending_ = false;
+            auto waiting = std::move(showReplies_);
+            showReplies_.clear();
+            for (auto& r : waiting) r({{"ok", true}});
+        }
         for (const auto& [id, q] : service_.pendingAsks()) {
             json e = q;
             e["event"] = "ask";
             send(sock, e);
         }
+        return;
+    }
+    if (type == "presence") {  // the window opened, closed, hid
+        c.visible = msg.value("visible", false);
         return;
     }
     if (type == "watch") {  // the progress dialogs open in this window
@@ -168,12 +203,36 @@ void Server::dispatch(QLocalSocket* sock, const json& msg) {
         QTimer::singleShot(100, qApp, &QCoreApplication::quit);
         return;
     }
-    if (type == "ping") return reply({{"ok", true}, {"version", "0.1.0"}, {"daemon", true}});
+    if (type == "show") return showWindow(msg.value("id", std::int64_t{0}), reply);
+    if (type == "ping") return reply({{"ok", true}, {"version", fdl::kVersion}, {"daemon", true}});
     service_.handle(msg, reply);
 }
 
+// Brings the window up on a download. With no window running one is started (visible), and
+// the answer waits until it is on screen: the extension's popup stays open until then, and
+// the selection isn't lost on the way.
+void Server::showWindow(std::int64_t id, std::function<void(const json&)> reply) {
+    if (subscribers() > 0) {
+        broadcast({{"event", "show"}, {"id", id}});
+        if (reply) reply({{"ok", true}});
+        return;
+    }
+    showPending_ = true;
+    showId_ = id;
+    if (reply) showReplies_.push_back(reply);
+    launching_ = false;  // a tray helper may be starting: this needs the window, not just the tray
+    launchWindow(true);
+    QTimer::singleShot(20000, this, [this] {
+        if (!showPending_) return;
+        showPending_ = false;
+        auto waiting = std::move(showReplies_);
+        showReplies_.clear();
+        for (auto& r : waiting) r({{"ok", false}, {"error", "the fdl window did not start"}});
+    });
+}
+
 // Starts the window (hidden: the dialog it was started for pops up by itself).
-void Server::launchWindow() {
+void Server::launchWindow(bool visible) {
     if (launching_) return;
     launching_ = true;
     QTimer::singleShot(10000, this, [this] { launching_ = false; });
@@ -183,7 +242,8 @@ void Server::launchWindow() {
         QString local = QDir(QCoreApplication::applicationDirPath()).filePath(name);
         exe = QFile::exists(local) ? local : name;
     }
-    QProcess::startDetached(exe, {QStringLiteral("--tray")});
+    if (visible) QProcess::startDetached(exe, {});
+    else QProcess::startDetached(exe, {QStringLiteral("--tray")});
 }
 
 }  // namespace fdl

@@ -1,5 +1,7 @@
 #include "fdl/service/Protocol.hpp"
 
+#include "fdl/model/ErrorText.hpp"
+
 #include <nlohmann/json.hpp>
 
 namespace fdl {
@@ -35,9 +37,13 @@ ExtractInfo extractFromJson(const json& j) {
 
 json infoToJson(const DownloadInfo& i, bool detail) {
     json j = {{"id", i.id}, {"url", i.url}, {"path", i.path}, {"fileName", i.fileName},
-              {"state", toString(i.state)}, {"error", i.error}, {"note", i.note}, {"size", i.size},
+              {"state", toString(i.state)}, {"error", i.state == State::Failed ? explainError(i.error).text : i.error},
+              {"restart", i.state == State::Failed && explainError(i.error).restart},
+              {"dead", i.state == State::Failed && explainError(i.error).dead}, {"note", i.note}, {"size", i.size},
               {"downloaded", i.downloaded}, {"speed", i.speed}, {"eta", i.eta}, {"resumable", i.resumable},
-              {"active", i.activeConnections}, {"target", i.targetConnections}, {"max", i.maxConnections}};
+              {"active", i.activeConnections}, {"target", i.targetConnections}, {"max", i.maxConnections},
+              {"wire", i.wireBytes}, {"requests", i.requests}, {"failedRequests", i.failedRequests},
+              {"newConnections", i.newConnections}, {"avgWaitMs", i.avgWaitMs}};
     if (i.extract.active || !i.extract.error.empty()) j["extract"] = extractToJson(i.extract);
     if (detail) {
         auto segs = json::array(), conns = json::array();
@@ -66,6 +72,13 @@ DownloadInfo infoFromJson(const json& j) {
     i.activeConnections = j.value("active", 0);
     i.targetConnections = j.value("target", 0);
     i.maxConnections = j.value("max", 0);
+    i.restartable = j.value("restart", false);
+    i.dead = j.value("dead", false);
+    i.wireBytes = j.value("wire", std::int64_t{0});
+    i.requests = j.value("requests", 0);
+    i.failedRequests = j.value("failedRequests", 0);
+    i.newConnections = j.value("newConnections", 0);
+    i.avgWaitMs = j.value("avgWaitMs", 0.0);
     if (j.contains("extract")) i.extract = extractFromJson(j["extract"]);
     if (j.contains("segments"))
         for (const auto& s : j["segments"]) i.segments.push_back({s.at(0), s.at(1), s.at(2)});

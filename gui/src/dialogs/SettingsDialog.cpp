@@ -3,7 +3,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
-#include <QFileDialog>
+#include "fdl/gui/ui/FolderPicker.hpp"
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -17,6 +17,8 @@
 #include <QTimeEdit>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include "fdl/gui/ui/DialogKit.hpp"
 
 namespace fdl {
 
@@ -49,8 +51,7 @@ SettingsDialog::SettingsDialog(const Settings& s, QWidget* parent) : QDialog(par
     auto* browse = new QToolButton;
     browse->setText(QStringLiteral("…"));
     connect(browse, &QToolButton::clicked, this, [this] {
-        auto d = QFileDialog::getExistingDirectory(this, tr("Download folder"), dir_->text());
-        if (!d.isEmpty()) dir_->setText(d);
+        pickFolder(this, tr("Download folder"), dir_->text(), [this](const QString& d) { dir_->setText(d); });
     });
     auto* dirRow = new QHBoxLayout;
     dirRow->addWidget(dir_);
@@ -61,6 +62,13 @@ SettingsDialog::SettingsDialog(const Settings& s, QWidget* parent) : QDialog(par
     concurrent_ = new QSpinBox;
     concurrent_->setRange(1, 64);
     concurrent_->setValue(s.maxConcurrent);
+    idle_ = new QSpinBox;
+    idle_->setRange(0, 1440);
+    idle_->setSuffix(tr(" min"));
+    idle_->setSpecialValueText(tr("Never"));
+    idle_->setValue(s.idleQuitMinutes);
+    idle_->setToolTip(tr("When nothing is downloading and no window is open, the engine exits after this long. "
+                         "Paused downloads, their partial files and caches are kept; the browser extension starts it again."));
     limit_ = new QSpinBox;
     limit_->setRange(0, 10'000'000);
     limit_->setSuffix(tr(" KiB/s"));
@@ -68,6 +76,8 @@ SettingsDialog::SettingsDialog(const Settings& s, QWidget* parent) : QDialog(par
     limit_->setValue(int(s.speedLimit / 1024));
     useCats_ = new QCheckBox(tr("Save files into category folders"));
     useCats_->setChecked(s.useCategories);
+    updates_ = new QCheckBox(tr("Check for new versions of fdl (once a day, from GitHub)"));
+    updates_->setChecked(s.checkForUpdates);
     clipboard_ = new QCheckBox(tr("Watch the clipboard for download links"));
     clipboard_->setChecked(s.monitorClipboard);
     clipExt_ = new QLineEdit(joinExt(s.clipboardExtensions));
@@ -113,9 +123,11 @@ SettingsDialog::SettingsDialog(const Settings& s, QWidget* parent) : QDialog(par
     gf->addRow(tr("Max connections per download:"), conns_);
     gf->addRow(adaptive_);
     gf->addRow(tr("Simultaneous downloads:"), concurrent_);
+    gf->addRow(tr("Stop the engine when idle:"), idle_);
     gf->addRow(tr("Speed limit:"), limit_);
     gf->addRow(useCats_);
     gf->addRow(clipboard_);
+    gf->addRow(updates_);
     gf->addRow(tr("Clipboard extensions:"), clipExt_);
     gf->addRow(extract_);
     gf->addRow(deleteArchive_);
@@ -184,8 +196,10 @@ SettingsDialog::SettingsDialog(const Settings& s, QWidget* parent) : QDialog(par
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    auto* lay = new QVBoxLayout(this);
-    lay->addWidget(tabs_);
+    stylePrimary(buttons, buttons->button(QDialogButtonBox::Ok));
+    auto* lay = dialogLayout(this);
+    lay->addWidget(dialogHeader(Icon::Settings, tr("Options"), tr("Where files go, how fast, and how fdl behaves.")));
+    lay->addWidget(tabs_, 1);
     lay->addWidget(buttons);
 }
 
@@ -203,9 +217,11 @@ Settings SettingsDialog::settings() const {
     s.deleteArchiveAfterExtract = deleteArchive_->isChecked();
     s.extractThreads = extractThreads_->value();
     s.maxConcurrent = concurrent_->value();
+    s.idleQuitMinutes = idle_->value();
     s.speedLimit = std::int64_t(limit_->value()) * 1024;
     s.useCategories = useCats_->isChecked();
     s.monitorClipboard = clipboard_->isChecked();
+    s.checkForUpdates = updates_->isChecked();
     s.clipboardExtensions = splitExt(clipExt_->text());
     s.proxy = proxy_->text().trimmed().toStdString();
     s.userAgent = ua_->text().trimmed().toStdString();

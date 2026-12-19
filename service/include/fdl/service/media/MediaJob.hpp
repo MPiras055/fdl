@@ -7,6 +7,7 @@
 #include "fdl/service/media/ExternalJob.hpp"
 #include "fdl/engine/Engine.hpp"
 #include "fdl/media/Media.hpp"
+#include "fdl/util/RateEstimator.hpp"
 
 class QProcess;
 
@@ -63,7 +64,7 @@ private:
         std::filesystem::path srt;  // subtitle wanted as SRT: converted from `path` (VTT) to this
     };
 
-    void resolve(bool fresh);
+    void resolve(bool fresh, bool fromPage = false);
     void onResolved(const std::optional<MediaInfo>& info, const QString& error);
     void addParts();
     bool allPartsDone() const;
@@ -73,6 +74,7 @@ private:
     void finishSubtitle(Part& p);
     void publish();
     std::int64_t partSize(const Part& p) const;
+    int connectionsFor(const Part& p) const;
 
     DownloadRequest req_;
     Engine& engine_;
@@ -83,7 +85,11 @@ private:
     std::vector<std::string> subs_;  // subtitle languages to save
     bool subsAsSrt_ = false;
     std::string cookiesJson_;  // browser cookies from the extension (for yt-dlp)
+    std::string pageUrl_;      // the page the video was found on: where fresh links come from when these expire
+    bool triedPage_ = false;   // this round of refreshing already went through the page
+    std::int64_t refreshedAt_ = 0;  // bytes received when links were last refreshed (progress resets the cap)
 
+    RateEstimator rate_;  // the speed and time left shown
     Phase phase_ = Phase::Idle;
     bool paused_ = true;  // user intent
     bool refreshing_ = false;

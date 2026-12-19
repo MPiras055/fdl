@@ -36,6 +36,7 @@ Request* RequestPool::create(Task& task, std::size_t slot, const std::string& ur
     r->task = &task;
     r->pool = this;
     r->slot = slot;
+    r->startedAt = r->sampledAt = std::chrono::steady_clock::now();
     if (idle_.empty()) {
         r->handle = curl_easy_init();
     } else {
@@ -65,6 +66,7 @@ bool RequestPool::start(Request* r) {
 }
 
 void RequestPool::release(Request* r) {
+    collectStats(*r);
     if (r->waitingForTokens) std::erase(waitingForTokens_, r);
     if (r->waitingForDisk) std::erase(waitingForDisk_, r);
     curl_multi_remove_handle(multi_, r->handle);
@@ -76,6 +78,23 @@ void RequestPool::release(Request* r) {
     }
     curl_slist_free_all(r->headers);
     delete r;
+}
+
+// Adds what the request did to its download's counters, before its handle is recycled.
+void RequestPool::collectStats(Request& r) {
+    if (!r.task || r.statsCollected) return;
+    r.statsCollected = true;
+    curl_off_t bytes = 0, pre = 0, start = 0;
+    long connects = 0;
+    curl_easy_getinfo(r.handle, CURLINFO_SIZE_DOWNLOAD_T, &bytes);
+    curl_easy_getinfo(r.handle, CURLINFO_PRETRANSFER_TIME_T, &pre);
+    curl_easy_getinfo(r.handle, CURLINFO_STARTTRANSFER_TIME_T, &start);
+    curl_easy_getinfo(r.handle, CURLINFO_NUM_CONNECTS, &connects);
+    auto& st = r.task->stats;
+    st.wireBytes += bytes;
+    ++st.requests;
+    st.newConnections += static_cast<int>(connects);
+    if (start > pre && pre > 0) st.waitSeconds += static_cast<double>(start - pre) / 1e6;
 }
 
 void RequestPool::pauseForDisk(Request& r) {
@@ -116,6 +135,7 @@ void RequestPool::drainFinished(const std::function<void(Request*, CURLcode)>& f
         if (m->msg != CURLMSG_DONE) continue;
         Request* r = nullptr;
         curl_easy_getinfo(m->easy_handle, CURLINFO_PRIVATE, reinterpret_cast<char**>(&r));
+        if (m->data.result != CURLE_OK && r->task) ++r->task->stats.failed;
         f(r, m->data.result);
     }
 }

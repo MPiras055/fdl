@@ -109,6 +109,10 @@ void HlsTransfer::prepare(HlsStream stream) {
         if (!ec) markFetched(k, static_cast<std::int64_t>(sz));
     }
     reqs_.assign(n, nullptr);
+    noSplit_.assign(n, false);
+    recycles_.assign(n, 0);
+    asm_.clear();
+    noRanges_ = false;
     retries_.assign(n, 0);
     retryAt_.assign(n, Clock::time_point{});
     active_.clear();
@@ -130,14 +134,17 @@ void HlsTransfer::fill() {
     int limit = task_.allowedConnections();
     // cursor_ skips what is done or in flight, so a long playlist isn't rescanned on every tick.
     cursor_ = std::max(cursor_, appended_);
-    bool contiguous = true;
+    bool contiguous = true, unstarted = false;
     for (std::size_t k = cursor_; k < size_.size() && active < limit; ++k) {
-        if (reqs_[k] || size_[k] >= 0) {
+        if (reqs_[k] || size_[k] >= 0 || (!asm_.empty() && asm_.count(k))) {
             if (contiguous) cursor_ = k + 1;
             continue;
         }
         contiguous = false;
-        if (now < retryAt_[k]) continue;
+        if (now < retryAt_[k]) {
+            unstarted = true;
+            continue;
+        }
         const HlsEntry& e = stream_.playlist.entries[k];
         Request* r = pool().create(task_, k, e.url, ctx_.settings.userAgent, ctx_.settings.proxy);
         if (e.length >= 0) pool().setRange(*r, e.offset, e.offset + e.length - 1);
@@ -150,13 +157,15 @@ void HlsTransfer::fill() {
         active_.push_back(r);
         ++active;
     }
+    if (active < limit && !unstarted && !noRanges_) trySplit(active, limit);
 }
 
 std::size_t HlsTransfer::onData(Request& r, const char* data, std::size_t len) {
     if (!r.statusChecked) {
         r.statusChecked = true;
-        // A byte-range entry answered with the whole resource (could be the entire video).
-        if (stream_.playlist.entries[r.slot].length >= 0 && r.responseCode() == 200) {
+        // A byte-range entry answered with the whole resource (could be the entire video); or a
+        // helper's range ignored.
+        if (((r.inSplit && r.partStart > 0) || stream_.playlist.entries[r.slot].length >= 0) && r.responseCode() == 200) {
             r.rangeRejected = true;
             return 0;
         }
@@ -164,19 +173,29 @@ std::size_t HlsTransfer::onData(Request& r, const char* data, std::size_t len) {
     if (r.body.empty()) {  // size the buffer once: growing a 4 MiB fragment by doubling copies it ~3 times
         curl_off_t total = -1;
         curl_easy_getinfo(r.handle, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &total);
+        if (total > 0) r.contentLength = static_cast<std::int64_t>(total);
         if (total > 0 && total <= (64 << 20)) r.body.reserve(static_cast<std::size_t>(total));
     }
     r.body.append(data, len);
+    if (r.bodyLimit >= 0 && static_cast<std::int64_t>(r.body.size()) >= r.bodyLimit) {
+        // This request's share is complete: the helper has the rest. Aborting the transfer
+        // from here is how a running request is cut short.
+        bool over = static_cast<std::int64_t>(r.body.size()) > r.bodyLimit;
+        r.body.resize(static_cast<std::size_t>(r.bodyLimit));
+        r.limitReached = true;
+        return over ? 0 : len;
+    }
     return len;
 }
 
 void HlsTransfer::releaseRequest(Request& r) {
-    reqs_[r.slot] = nullptr;
+    if (reqs_[r.slot] == &r) reqs_[r.slot] = nullptr;
     std::erase(active_, &r);
     pool().release(&r);
 }
 
 void HlsTransfer::onDone(Request& r, CURLcode rc) {
+    if (r.inSplit) return onPartDone(r, rc);
     std::size_t k = r.slot;
     std::string err = r.errorText(rc);
     bool rangeRejected = r.rangeRejected;
@@ -194,6 +213,11 @@ void HlsTransfer::onDone(Request& r, CURLcode rc) {
         return fill();
     }
     if (rangeRejected) return ctx_.events.failed(task_, "the server ignores byte ranges, which this stream needs");
+    retryFragment(k, rc, httpCode, err);
+}
+
+// A fragment's request failed: give up, or fetch it again after a pause.
+void HlsTransfer::retryFragment(std::size_t k, CURLcode rc, long httpCode, const std::string& err) {
     Failure kind = classifyFailure(httpCode, rc);
     if (kind == Failure::Fatal) return ctx_.events.failed(task_, err);
     if (kind == Failure::Pushback) ++task_.ctlErrors;
@@ -256,6 +280,7 @@ void HlsTransfer::stop() {
         pool().release(r);
     }
     active_.clear();
+    asm_.clear();
 }
 
 void HlsTransfer::forget() { stop(); }  // the next begin() loads the playlist and prepares anew
@@ -265,6 +290,8 @@ void HlsTransfer::forget() { stop(); }  // the next begin() loads the playlist a
 std::int64_t HlsTransfer::downloaded() const {
     std::int64_t n = appendedBytes_ + parkedBytes_;
     for (const Request* r : active_) n += static_cast<std::int64_t>(r->body.size());
+    for (const auto& [k, a] : asm_)
+        for (const Part& p : a.parts) n += static_cast<std::int64_t>(p.body.size());  // finished pieces (running ones are in active_)
     return n;
 }
 
@@ -278,6 +305,7 @@ void HlsTransfer::describe(DownloadInfo& i) const {
     i.maxConnections = task_.maxConns;
     i.targetConnections = task_.allowedConnections();
     i.downloaded = downloaded();
+    if (replaced_ >= 3) i.note = "The server slows its connections down: fdl keeps replacing the slow ones";
     if (n == 0) {  // playlist not loaded yet
         i.size = -1;
         return;
@@ -286,12 +314,29 @@ void HlsTransfer::describe(DownloadInfo& i) const {
     double hint = task_.req.expectedSize > 0 ? static_cast<double>(task_.req.expectedSize)
                   : stream_.bandwidth > 0 && mediaDuration_ > 0 ? static_cast<double>(stream_.bandwidth) / 8 * mediaDuration_
                                                                  : -1;
-    double measured = fetchedWeight_ > 0 ? static_cast<double>(appendedBytes_ + parkedBytes_) * duration / fetchedWeight_ : -1;
-    double share = fetchedWeight_ / duration;
-    double estimate = hint <= 0 ? measured : measured <= 0 ? hint : share * measured + (1 - share) * hint;
+    // Bytes per second of media, from everything whose length is known: the fetched entries and
+    // the ones in flight (their answers announce the length at once). That is exact for a
+    // constant bitrate from the first second on; the bitrate hint is only for when nothing
+    // announced a length yet. (A hint is usually the stream's *peak* bitrate, so blending it in
+    // made the total, the percentage and the time left wrong for most of the download.)
+    double bytes = static_cast<double>(appendedBytes_ + parkedBytes_), covered = fetchedWeight_;
+    for (const Request* r : active_)
+        if (r->contentLength > 0 && !r->inSplit) {
+            bytes += static_cast<double>(r->contentLength);
+            covered += weight(r->slot);
+        }
+    for (const auto& [k, a] : asm_) {
+        bytes += static_cast<double>(a.total);
+        covered += weight(k);
+    }
+    double estimate = covered > 0 && bytes > 0 && duration > 0 ? bytes * duration / covered : hint;
     std::int64_t size = appended_ == n ? appendedBytes_ : estimate > 0 ? static_cast<std::int64_t>(estimate) : -1;
     i.size = size;
-    if (size >= 0) i.downloaded = std::min(i.downloaded, size);
+    // The total is a guess until the last fragment: never let it fall below what is already
+    // here. (Capping the byte count instead made the speed and time left collapse near the end,
+    // where the guess is crossed, and a falling count even reset the rate estimate.)
+    if (size >= 0 && appended_ != n && i.downloaded > size) size = i.downloaded + i.downloaded / 50;
+    i.size = size;
     if (size <= 0) return;
 
     const double perWeight = static_cast<double>(size) / duration;
@@ -310,8 +355,14 @@ void HlsTransfer::describe(DownloadInfo& i) const {
                 i.segments.push_back({start, end, end - start + 1});
                 i.conns.push_back({});
             }
-        } else if (const Request* r = reqs_[k]) {
-            i.segments.push_back({start, end, std::min<std::int64_t>(static_cast<std::int64_t>(r->body.size()), end - start + 1)});
+        } else if (const Request* r = reqs_[k]; r || asm_.count(k)) {
+            std::int64_t got = r ? static_cast<std::int64_t>(r->body.size()) : 0;
+            if (auto a = asm_.find(k); a != asm_.end()) {  // a fragment in pieces: all of them count
+                got = 0;
+                for (const Part& p : a->second.parts) got += static_cast<std::int64_t>(p.body.size());
+                for (const Part& p : a->second.parts) got += p.req ? static_cast<std::int64_t>(p.req->body.size()) : 0;
+            }
+            i.segments.push_back({start, end, std::min<std::int64_t>(got, end - start + 1)});
             i.conns.push_back({true, connSpeed, retries_[k]});
         }
     }

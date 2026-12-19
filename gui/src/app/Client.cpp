@@ -139,7 +139,9 @@ void Client::handleLine(const QByteArray& line) {
 void Client::dispatchEvent(const json& j) {
     const std::string event = j.value("event", std::string{});
     if (event == "ask") emit asked(j);
-    else if (event == "show") emit showRequested();
+    else if (event == "bye") emit byeReceived();
+    else if (event == "show") emit showRequested(j.value("id", DownloadId{0}));
+    else if (event == "update") emit updateChanged(j.value("update", json::object()));
     else if (event == "notice")
         emit notice(QString::fromStdString(j.value("title", std::string{})), QString::fromStdString(j.value("text", std::string{})),
                     j.value("warning", false));
@@ -153,6 +155,8 @@ void Client::ready() {
 }
 
 void Client::pause(DownloadId id) { send({{"type", "pause"}, {"ids", json::array({id})}}); }
+void Client::sendPresence(bool visible) { send({{"type", "presence"}, {"visible", visible}}); }
+void Client::restart(DownloadId id) { send({{"type", "restart"}, {"ids", json::array({id})}}); }
 void Client::resume(DownloadId id) { send({{"type", "resume"}, {"ids", json::array({id})}}); }
 void Client::remove(DownloadId id, bool deleteFiles) {
     send({{"type", "remove"}, {"ids", json::array({id})}, {"deleteFiles", deleteFiles}});
@@ -167,6 +171,8 @@ void Client::addConfirmed(const DownloadRequest& req, bool startNow, bool dirCha
     send({{"type", "addConfirmed"}, {"request", req}, {"startNow", startNow}, {"dirChanged", dirChanged}, {"renamed", renamed}});
 }
 void Client::answer(std::int64_t askId, const json& a) { send({{"type", "answer"}, {"askId", askId}, {"answer", a}}); }
+void Client::checkForUpdates() { send({{"type", "update"}, {"action", "check"}}); }
+void Client::installUpdate() { send({{"type", "update"}, {"action", "install"}}); }
 void Client::quitDaemon() { send({{"type", "quit"}}); }
 
 }  // namespace fdl

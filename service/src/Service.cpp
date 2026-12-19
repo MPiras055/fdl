@@ -1,13 +1,18 @@
 #include "fdl/service/Service.hpp"
 
+#include "fdl/model/ErrorText.hpp"
+
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <nlohmann/json.hpp>
 
@@ -17,11 +22,23 @@
 #include "fdl/service/media/MediaJob.hpp"
 #include "fdl/service/media/MediaResolver.hpp"
 #include "fdl/service/media/YtdlpJob.hpp"
+#ifdef FDL_HAVE_TORRENT
+#include "fdl/service/torrent/TorrentJob.hpp"
+#endif
 #include "fdl/service/platform/Notify.hpp"
+#include "fdl/service/update/Updater.hpp"
+#include "fdl/Version.hpp"
+#include <QStandardPaths>
 
 namespace fdl {
 
 using nlohmann::json;
+
+bool isTorrentAddress(const std::string& url) {
+    if (url.rfind("magnet:", 0) == 0) return true;
+    std::string path = url.substr(0, url.find_first_of("?#"));
+    return path.size() > 8 && path.compare(path.size() - 8, 8, ".torrent") == 0;
+}
 
 namespace {
 
@@ -98,6 +115,7 @@ Service::Service(std::unique_ptr<Store> store, QObject* parent) : QObject(parent
     }
     engine_ = std::make_unique<Engine>(settings_);
     resolver_ = new MediaResolver(*engine_, this);
+    setupUpdater();
 
     // Engine events arrive on the engine thread; hop to the Qt thread.
     engine_->onEvent([this](const DownloadInfo& i) {
@@ -161,7 +179,12 @@ void Service::persist(const Row& row) {
 void Service::saveSettings() { store_->setSetting("settings", json(settings_).dump()); }
 void Service::saveHabits() { store_->setSetting("habits", habits_.toJson().dump()); }
 
-void Service::applySettings() { engine_->setSettings(settings_); }
+void Service::applySettings() {
+    engine_->setSettings(settings_);
+#ifdef FDL_HAVE_TORRENT
+    TorrentJob::setSpeedLimit(settings_.speedLimit);
+#endif
+}
 
 void Service::setSettings(Settings s, bool forgetHabits) {
     settings_ = std::move(s);
@@ -222,9 +245,25 @@ void Service::onEngineEvent(const DownloadInfo& info) {
         const Category* c = settings_.categoryFor(r.rec.request.fileName);
         r.rec.category = c ? c->name : std::string{};
     }
-    emit rowChanged(info.id);
     std::string error = info.state == State::Failed ? info.error : std::string{};
-    if (info.state == before && info.path == pathBefore && error == r.rec.error) return;
+    const bool structural = info.state != before || info.path != pathBefore || error != r.rec.error;
+    // Windows get progress as it comes (the bar moves smoothly), but the speed and time left
+    // are refreshed once a second only: faster, they just flicker.
+    const auto now = std::chrono::steady_clock::now();
+    auto& pace = lastSent_[info.id];
+    if (structural || now - pace.numbersAt >= std::chrono::milliseconds(1000)) {
+        pace.numbersAt = now;
+        pace.speed = info.speed;
+        pace.eta = info.eta;
+    } else {
+        r.info.speed = pace.speed;
+        r.info.eta = pace.eta;
+    }
+    if (structural || now - pace.sent >= std::chrono::milliseconds(200)) {
+        pace.sent = now;
+        emit rowChanged(info.id);
+    }
+    if (!structural) return;
     r.rec.error = error;
 
     if (info.state == State::Completed) r.rec.finishedAt = nowSecs();
@@ -244,12 +283,20 @@ void Service::onEngineEvent(const DownloadInfo& info) {
 
 ExternalJob* Service::externalJob(const Row& row) {
     const auto& handler = row.rec.request.handler;
-    if (handler != "ytdlp" && handler != "media") return nullptr;
+    if (handler != "ytdlp" && handler != "media" && handler != "torrent") return nullptr;
+#ifndef FDL_HAVE_TORRENT
+    if (handler == "torrent") return nullptr;
+#endif
     auto*& job = jobs_[row.rec.id];
     if (!job) {
         DownloadRequest req = row.rec.request;
         req.id = row.rec.id;
-        if (handler == "media") {
+        if (handler == "torrent") {
+#ifdef FDL_HAVE_TORRENT
+            QString dir = QString::fromStdString(req.dir.empty() ? settings_.downloadDir : req.dir);
+            job = new TorrentJob(req, dir, this);
+#endif
+        } else if (handler == "media") {
             job = new MediaJob(req, *engine_, *resolver_, settings_, this);
         } else {
             QString dir = QString::fromStdString(req.dir.empty() ? settings_.dirFor("video.mp4").string() : req.dir);
@@ -274,12 +321,65 @@ void Service::resume(DownloadId id) {
     else engine_->resume(id);
 }
 
+bool Service::busy() const {
+    if (!asks_.empty()) return true;
+    for (const auto& [id, r] : rows_) {
+        switch (r.info.state) {
+        case State::Queued: case State::Probing: case State::Downloading: case State::Extracting: return true;
+        default: break;
+        }
+    }
+    return false;
+}
+
+// Start a failed download over: everything the earlier attempt left (partial data, resume
+// information, fragments, the half-joined file) is deleted, then it runs fresh from its request.
+void Service::restart(DownloadId id) {
+    auto it = rows_.find(id);
+    if (it == rows_.end() || it->second.info.state == State::Completed) return;
+    Row& r = it->second;
+    std::error_code ec;
+    if (!r.rec.request.handler.empty()) {
+        if (auto j = jobs_.find(id); j != jobs_.end()) {
+            j->second->remove(true);
+            delete j->second;
+            jobs_.erase(j);
+        }
+        // The job was dropped: a fresh one is made by resume(), with no memory of the old attempt.
+        r.rec.request.fileName.clear();
+    } else {
+        engine_->remove(id, true);
+        std::filesystem::path final = !r.rec.path.empty() ? std::filesystem::path(r.rec.path)
+                                                          : std::filesystem::path(r.rec.request.dir) / r.rec.request.fileName;
+        if (!final.empty() && !final.filename().empty()) {
+            for (const char* suffix : {".part", ".fdl.json"}) std::filesystem::remove(final.string() + suffix, ec);
+            std::filesystem::remove_all(final.string() + ".fdlfrags", ec);
+        }
+        r.rec.request.startPaused = false;
+        engine_->add(r.rec.request);
+    }
+    r.rec.error.clear();
+    r.rec.downloaded = 0;
+    r.info.error.clear();
+    r.info.downloaded = 0;
+    r.info.speed = 0;
+    r.info.state = State::Queued;
+    r.rec.state = State::Queued;
+    persist(r);
+    emit rowChanged(id);
+    if (!r.rec.request.handler.empty()) resume(id);
+}
+
 void Service::remove(DownloadId id, bool deleteFiles) {
     auto it = rows_.find(id);
     if (it == rows_.end()) return;
     Row& r = it->second;
-    if (deleteFiles && r.rec.state == State::Completed && !r.rec.path.empty())
-        QFile::remove(QString::fromStdString(r.rec.path));  // not in the engine any more
+    if (deleteFiles && r.rec.state == State::Completed && !r.rec.path.empty()) {
+        // Not in the engine any more. A multi-file torrent is a folder.
+        if (QFileInfo(QString::fromStdString(r.rec.path)).isDir() && r.rec.request.handler == "torrent")
+            QDir(QString::fromStdString(r.rec.path)).removeRecursively();
+        else QFile::remove(QString::fromStdString(r.rec.path));
+    }
     if (!r.rec.request.handler.empty()) {
         if (auto j = jobs_.find(id); j != jobs_.end()) {
             j->second->remove(deleteFiles);
@@ -290,6 +390,7 @@ void Service::remove(DownloadId id, bool deleteFiles) {
         engine_->remove(id, deleteFiles);
     }
     store_->remove(id);
+    lastSent_.erase(id);
     rows_.erase(it);
     emit rowRemoved(id);
 }
@@ -313,14 +414,68 @@ void Service::answer(std::int64_t askId, const json& answer) {
     cont(answer);
 }
 
+// ---- updates ---------------------------------------------------------------------------------
+
+#ifndef FDL_UPDATE_REPO
+#define FDL_UPDATE_REPO "MPiras55/fdl"
+#endif
+#ifndef FDL_UPDATE_PUBKEY
+#define FDL_UPDATE_PUBKEY ""  // no release key built in: updates are announced, never installed
+#endif
+
+void Service::setupUpdater() {
+    Updater::Config cfg;
+    cfg.apiUrl = QStringLiteral("https://api.github.com/repos/" FDL_UPDATE_REPO "/releases/latest");
+    cfg.currentVersion = QString::fromLatin1(fdl::kVersion);
+    cfg.publicKeyHex = QStringLiteral(FDL_UPDATE_PUBKEY);
+    cfg.platform = QString::fromStdString(update::platformTag());
+    cfg.workDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/updates");
+    cfg.installPrefix = Updater::installPrefixForRunningBinary();
+    updater_ = new Updater(std::move(cfg), this);
+    connect(updater_, &Updater::changed, this, [this] {
+        const json s = updater_->status();
+        emit updateChanged(s);
+        const std::string phase = s.value("phase", std::string{});
+        if (phase == "uptodate" || phase == "available") store_->setSetting("lastUpdateCheck", std::to_string(QDateTime::currentSecsSinceEpoch()));
+        if (phase == "available" && autoChecked_) {
+            autoChecked_ = false;
+            const std::string version = s.value("version", std::string{});
+            if (store_->setting("updateNotified").value_or("") != version) {  // once per version
+                store_->setSetting("updateNotified", version);
+                emit notice(tr("fdl %1 is available").arg(QString::fromStdString(version)), tr("Open fdl to install the update."), false);
+            }
+        } else if (phase != "checking") {
+            autoChecked_ = false;
+        }
+    });
+    // Look a little after start-up (not while everything else is starting), then at most once a day.
+    QTimer::singleShot(45000, this, &Service::maybeCheckForUpdates);
+}
+
+json Service::updateStatus() const { return updater_->status(); }
+
+void Service::maybeCheckForUpdates() {
+    if (!settings_.checkForUpdates) return;
+    const std::int64_t last = std::strtoll(store_->setting("lastUpdateCheck").value_or("0").c_str(), nullptr, 10);
+    if (QDateTime::currentSecsSinceEpoch() - last < 20 * 3600) return;
+    autoChecked_ = true;
+    updater_->check();
+}
+
 // ---- adding downloads ----------------------------------------------------------------------
 
 // One request from outside. The reply comes at once for most; "formats" waits for yt-dlp.
 void Service::handle(const json& msg, Reply reply) {
     const std::string type = str(msg, "type");
     if (type == "show") {
-        emit showWindow();
+        emit showWindow(msg.value("id", static_cast<std::int64_t>(0)));
         return reply({{"ok", true}});
+    }
+    if (type == "update") {  // {"action": "status" | "check" | "install"}
+        const std::string action = str(msg, "action");
+        if (action == "check") updater_->check();
+        else if (action == "install") updater_->install();
+        return reply({{"ok", true}, {"update", updater_->status()}});
     }
     if (type == "smart") {  // the extension's switch
         if (msg.contains("value") && msg["value"].is_boolean()) setSmart(msg["value"].get<bool>());
@@ -345,9 +500,12 @@ void Service::handle(const json& msg, Reply reply) {
         for (auto it = rows_.rbegin(); it != rows_.rend() && list.size() < 50; ++it) {
             const Row& r = it->second;
             if (r.info.state == State::Downloading) speed += r.info.speed;
+            const std::string thumb = r.rec.request.handler == "media" ? parseData(r.rec.request.handlerData).value("thumbnail", std::string{}) : std::string{};
             list.push_back({{"id", r.rec.id}, {"name", r.info.fileName.empty() ? r.rec.request.fileName : r.info.fileName},
                             {"state", toString(r.info.state)}, {"size", r.info.size}, {"downloaded", r.info.downloaded},
-                            {"speed", r.info.speed}, {"eta", r.info.eta}, {"error", r.rec.error}, {"path", r.rec.path}});
+                            {"speed", r.info.speed}, {"eta", r.info.eta}, {"error", explainError(r.info.error.empty() ? r.rec.error : r.info.error).text}, {"restart", explainError(r.info.error.empty() ? r.rec.error : r.info.error).restart},
+                            {"dead", explainError(r.info.error.empty() ? r.rec.error : r.info.error).dead}, {"path", r.rec.path},
+                            {"thumb", thumb}, {"kind", r.rec.request.handler.empty() ? "file" : r.rec.request.handler == "torrent" ? "torrent" : "video"}, {"finishedAt", r.rec.finishedAt}});
         }
         return reply({{"ok", true}, {"downloads", list}, {"speed", speed}, {"smart", settings_.smartDownloads}});
     }
@@ -355,7 +513,18 @@ void Service::handle(const json& msg, Reply reply) {
         auto it = rows_.find(msg.value("id", DownloadId{0}));
         if (it == rows_.end() || it->second.rec.path.empty()) return reply({{"ok", false}, {"error", "nothing to open"}});
         QFileInfo fi(QString::fromStdString(it->second.rec.path));
-        platform::openPath(msg.value("folder", false) || !fi.exists() ? fi.absolutePath() : fi.absoluteFilePath());
+        if (!fi.exists() && !QFileInfo(fi.absolutePath()).isDir())
+            return reply({{"ok", false}, {"error", "The file is no longer there: it was moved or deleted."}});
+        if (!fi.exists() && !msg.value("folder", false))
+            return reply({{"ok", false}, {"error", "The file is no longer there: it was moved or deleted."}});
+        // "folder": the file manager at the file, with it selected; else the file itself.
+        if (msg.value("folder", false)) platform::showInFolder(fi.absoluteFilePath());
+        else platform::openPath(fi.exists() ? fi.absoluteFilePath() : fi.absolutePath());
+        return reply({{"ok", true}});
+    }
+    if (type == "restart") {  // from the window, after the person confirmed
+        for (const auto& id : msg.value("ids", json::array()))
+            if (id.is_number_integer()) restart(id.get<DownloadId>());
         return reply({{"ok", true}});
     }
     if (type == "pause" || type == "resume" || type == "remove") {
@@ -379,6 +548,10 @@ void Service::handle(const json& msg, Reply reply) {
     }
     if (type == "add") {
         const std::string handler = str(msg, "handler");
+#ifndef FDL_HAVE_TORRENT
+        if (handler == "torrent" || fdl::isTorrentAddress(str(msg, "url")))
+            return reply({{"ok", false}, {"error", "this build of fdl has no BitTorrent support (libtorrent was missing when it was built)"}});
+#endif
         if ((handler == "ytdlp" || handler == "media") && YtdlpJob::executable().isEmpty())
             return reply({{"ok", false}, {"error", "yt-dlp is not installed; fdl needs it for streaming players"}});
         if (str(msg, "url").empty()) return reply({{"ok", false}, {"error", "no url"}});
@@ -392,8 +565,10 @@ void Service::handle(const json& msg, Reply reply) {
 
 // Builds the request out of a browser/script message and submits it.
 void Service::add(const json& msg) {
+    if (str(msg, "handler") == "media" && isPlaylistUrl(str(msg, "url"))) return addPlaylist(msg);
     DownloadRequest r;
     r.url = str(msg, "url");
+    r.dir = str(msg, "dir");  // a sender that names the folder (a playlist's own)
     r.referrer = str(msg, "referrer");
     // Normal downloads: "a=b; c=d". Media pages: the browser's cookie list for yt-dlp.
     const json cookies = msg.contains("cookies") ? msg["cookies"] : json();
@@ -401,7 +576,9 @@ void Service::add(const json& msg) {
     r.userAgent = str(msg, "userAgent");
     r.fileName = sanitizeFileName(str(msg, "fileName"));
     const std::string handler = str(msg, "handler");
-    r.handler = handler == "ytdlp" || handler == "media" ? handler : "";
+    r.handler = handler == "ytdlp" || handler == "media" || handler == "torrent" ? handler : "";
+    if (r.handler.empty() && isTorrentAddress(r.url)) r.handler = "torrent";  // a magnet link or .torrent, however it arrived
+    if (r.handler == "torrent" && r.dir.empty()) r.dir = settings_.downloadDir;
     if (r.handler == "media") {
         // The extension doesn't pick a quality or tracks: the app decides (see configureMedia).
         // `site` identifies where the video is from, for what fdl has learned about it.
@@ -409,7 +586,7 @@ void Service::add(const json& msg) {
         if (page.empty()) page = r.referrer;
         if (page.empty()) page = r.url;
         std::string format = msg.contains("format") && msg["format"].is_string() ? msg["format"].get<std::string>() : "auto";
-        json data{{"format", format}, {"title", str(msg, "title")}, {"site", Habits::siteKey(page)},
+        json data{{"format", format}, {"title", str(msg, "title")}, {"site", Habits::siteKey(page)}, {"pageUrl", page},
                   {"cookies", cookies.is_array() ? cookies : json::array()}};
         // A sender that names the format (scripts, the CLI) has decided: no questions, no learning.
         if (!format.empty() && format != "auto") {
@@ -429,6 +606,63 @@ void Service::add(const json& msg) {
         if (h.is_string()) r.headers.push_back(h.get<std::string>());
     if (r.url.empty()) return;
     submit(r, {msg.value("silent", false), false, str(msg, "source") == "browser"});
+}
+
+// ---- playlists -----------------------------------------------------------------------------
+// A playlist page is listed (titles only: `--flat-playlist` is quick), the person picks the
+// videos and one quality, and each becomes a download of its own. Separate downloads are what
+// isolates failures: a private or deleted video fails by itself, the others carry on, and
+// each one has its own status and progress in the list.
+
+void Service::addPlaylist(const json& msg) {
+    const json cookies = msg.contains("cookies") ? msg["cookies"] : json();
+    MediaContext ctx{str(msg, "referrer"), str(msg, "userAgent"), cookies.is_array() ? cookies.dump() : std::string{}};
+    const std::string url = str(msg, "url");
+    emit notice(tr("Reading the playlist"), tr("fdl is listing its videos…"), false);
+    QPointer<Service> self(this);
+    QThreadPool::globalInstance()->start([self, msg, url, ctx] {
+        auto result = runPlaylistLookup(findYtdlp(), url, ctx);
+        QMetaObject::invokeMethod(
+            qApp, [self, msg, result = std::move(result)] {
+                if (self) self->onPlaylist(msg, result);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void Service::onPlaylist(const json& msg, const PlaylistResult& r) {
+    if (!r.info) {
+        emit notice(tr("Cannot read the playlist"), QString::fromStdString(r.error), true);
+        return;
+    }
+    json entries = json::array();
+    for (const auto& e : r.info->entries)
+        entries.push_back({{"id", e.id}, {"title", e.title}, {"url", e.url}, {"duration", e.duration}, {"available", e.available}});
+    json q{{"kind", "playlist"}, {"title", r.info->title}, {"entries", entries}};
+    askUser(std::move(q), [this, msg, info = *r.info](const json& a) {
+        if (!a.value("accepted", false)) return;
+        const std::string option = a.value("option", std::string{"best"});
+        const bool audio = option.starts_with("a-");
+        std::filesystem::path dir = a.value("dirChanged", false) ? std::filesystem::path(a.value("dir", std::string{}))
+                                                    : settings_.dirFor(audio ? "playlist.mp3" : "playlist.mp4");
+        const std::string folder = sanitizeFileName(info.title);
+        if (!folder.empty() && a.value("subfolder", true)) dir /= folder;
+        int queued = 0;
+        for (const auto& i : a.value("selected", std::vector<int>{})) {
+            if (i < 0 || static_cast<std::size_t>(i) >= info.entries.size() || !info.entries[static_cast<std::size_t>(i)].available) continue;
+            const auto& e = info.entries[static_cast<std::size_t>(i)];
+            json one = msg;
+            one["url"] = e.url;
+            one["pageUrl"] = e.url;
+            one["format"] = option;  // named by the person: no more questions per video
+            one["title"] = e.title;
+            one["dir"] = dir.string();
+            one["source"] = "playlist";
+            add(one);
+            ++queued;
+        }
+        if (queued) emit notice(tr("Playlist queued"), tr("%n video(s) added to the list", "", queued), false);
+    });
 }
 
 // Decides how a download starts: by itself when smart downloads know what to do, else by
@@ -462,6 +696,10 @@ void Service::submit(DownloadRequest req, Submit how) {
 void Service::completeFile(const json& a) {
     if (!a.value("accepted", false)) return;
     DownloadRequest chosen = a.at("request").get<DownloadRequest>();
+    if (chosen.handler.empty() && isTorrentAddress(chosen.url)) {  // pasted into the Add dialog
+        chosen.handler = "torrent";
+        if (chosen.dir.empty()) chosen.dir = settings_.downloadDir;
+    }
     Choice c;
     c.dir = a.value("dirChanged", false) ? chosen.dir : std::string{};
     c.renamed = a.value("renamed", false);
@@ -536,6 +774,7 @@ void Service::configureMedia(const MediaInfo& info, DownloadRequest req, json da
         return submit(req, how);
     }
     const std::string site = data.value("site", std::string{});
+    if (!info.thumbnail.empty()) data["thumbnail"] = info.thumbnail;  // for the browser panel's list
     const Verdict verdict = habits_.judge({site});
     const auto options = mediaOptions(info);
     const auto tracks = audioTracks(info);

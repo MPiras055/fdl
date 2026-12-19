@@ -50,7 +50,7 @@ private:
     ConnectionList* conns_;
     SpeedGraph* graph_;
     ConnColors colors_;
-    ElidedLabel *address_, *status_, *saved_, *size_, *category_, *resume_, *connections_, *added_;
+    ElidedLabel *address_, *status_, *saved_, *size_, *category_, *resume_, *connections_, *added_, *network_;
     QTimer* timer_;
 };
 

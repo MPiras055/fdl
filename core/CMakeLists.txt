@@ -3,6 +3,7 @@
 add_library(fdl_core STATIC
   src/engine/Engine.cpp
   src/engine/HlsTransfer.cpp
+  src/engine/HlsSplit.cpp
   src/engine/Limiter.cpp
   src/engine/Placement.cpp
   src/engine/PostProcess.cpp
@@ -20,6 +21,7 @@ add_library(fdl_core STATIC
   src/media/Media.cpp
   src/media/MediaLookup.cpp
   src/model/Download.cpp
+  src/model/ErrorText.cpp
   src/model/Habits.cpp
   src/model/Schedule.cpp
   src/model/Segment.cpp
@@ -29,6 +31,7 @@ add_library(fdl_core STATIC
   src/net/Probe.cpp
   src/net/Url.cpp
   src/storage/Store.cpp
+  src/update/Release.cpp
   src/util/Checksum.cpp
   src/util/Extract.cpp
   src/util/Leftovers.cpp

@@ -26,8 +26,8 @@ private:
     Settings base_;
     QTabWidget* tabs_;
     QLineEdit *dir_, *proxy_, *ua_, *clipExt_;
-    QSpinBox *conns_, *concurrent_, *limit_;
-    QCheckBox *useCats_, *clipboard_, *schedOn_, *adaptive_, *extract_, *deleteArchive_;
+    QSpinBox *conns_, *concurrent_, *limit_, *idle_;
+    QCheckBox *useCats_, *clipboard_, *updates_, *schedOn_, *adaptive_, *extract_, *deleteArchive_;
     QSpinBox* extractThreads_;
     QTimeEdit *start_, *stop_;
     QCheckBox* smart_;

@@ -14,6 +14,7 @@
 #include <cstdio>
 
 #include "fdl/service/Ipc.hpp"
+#include "fdl/Version.hpp"
 #include "fdl/host/platform/Stdio.hpp"
 
 namespace {
@@ -63,7 +64,8 @@ QJsonObject forward(const QJsonObject& msg, bool startDaemon = true) {
     sock.write(QJsonDocument(msg).toJson(QJsonDocument::Compact) + '\n');
     if (!sock.waitForBytesWritten(2000)) return {{"ok", false}, {"error", "write to fdl-daemon failed"}};
     // Format lookups run yt-dlp, which can take a while on slow sites.
-    int timeout = msg.value(QStringLiteral("type")).toString() == QStringLiteral("formats") ? 120000 : 5000;
+    const QString kind = msg.value(QStringLiteral("type")).toString();
+    int timeout = kind == QStringLiteral("formats") ? 120000 : kind == QStringLiteral("show") ? 25000 : 5000;  // show waits for the window
     while (!sock.canReadLine())  // replies can span several reads
         if (!sock.waitForReadyRead(timeout)) return {{"ok", false}, {"error", "no reply from fdl-daemon"}};
     auto reply = QJsonDocument::fromJson(sock.readLine());
@@ -86,12 +88,12 @@ int main(int argc, char** argv) {
         QJsonObject msg = doc.object();
         auto type = msg.value(QStringLiteral("type")).toString();
         if (type == QStringLiteral("ping")) {
-            writeMessage({{"ok", true}, {"version", "0.1.0"}});
-        } else if (type == QStringLiteral("add") || type == QStringLiteral("show") || type == QStringLiteral("formats")) {
+            writeMessage({{"ok", true}, {"version", fdl::kVersion}});
+        } else if (type == QStringLiteral("add") || type == QStringLiteral("show") || type == QStringLiteral("formats") ||
+                   type == QStringLiteral("open")) {  // opening a finished file may need the engine started: it knows where it is
             writeMessage(forward(msg));
         } else if (type == QStringLiteral("prefetch") || type == QStringLiteral("smart") || type == QStringLiteral("status") ||
-                   type == QStringLiteral("pause") || type == QStringLiteral("resume") || type == QStringLiteral("remove") ||
-                   type == QStringLiteral("open")) {  // never start the engine for these: nothing to show without it
+                   type == QStringLiteral("pause") || type == QStringLiteral("resume") || type == QStringLiteral("restart") || type == QStringLiteral("remove")) {  // never start the engine for these: nothing to show without it
             writeMessage(forward(msg, false));
         } else {
             writeMessage({{"ok", false}, {"error", "unknown message type"}});

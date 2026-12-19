@@ -90,6 +90,40 @@ std::string truncateUtf8(std::string s, std::size_t max) {
 
 }  // namespace
 
+std::optional<PlaylistInfo> parsePlaylistJson(const std::string& text, std::string* error) {
+    try {
+        json j = json::parse(text);
+        if (j.value("_type", std::string{}) != "playlist" || !j.contains("entries") || !j["entries"].is_array()) {
+            if (error) *error = "not a playlist";
+            return std::nullopt;
+        }
+        PlaylistInfo out;
+        out.title = str(j, "title");
+        for (const auto& e : j["entries"]) {
+            if (!e.is_object()) continue;
+            PlaylistEntry x;
+            x.id = str(e, "id");
+            x.title = str(e, "title");
+            x.url = str(e, "url");
+            if (x.url.empty() && !x.id.empty()) x.url = "https://www.youtube.com/watch?v=" + x.id;
+            x.duration = num(e, "duration");
+            if (auto t = e.find("thumbnails"); t != e.end() && t->is_array() && !t->empty() && t->front().is_object())
+                x.thumbnail = str(t->front(), "url");
+            // Deleted/private videos are listed under a placeholder title.
+            x.available = !x.url.empty() && x.title != "[Private video]" && x.title != "[Deleted video]";
+            out.entries.push_back(std::move(x));
+        }
+        if (out.entries.empty()) {
+            if (error) *error = "the playlist is empty";
+            return std::nullopt;
+        }
+        return out;
+    } catch (const std::exception& e) {
+        if (error) *error = std::string("cannot parse yt-dlp output: ") + e.what();
+        return std::nullopt;
+    }
+}
+
 std::optional<MediaInfo> parseYtdlpJson(const std::string& text, std::string* error) {
     try {
         json j = json::parse(text);

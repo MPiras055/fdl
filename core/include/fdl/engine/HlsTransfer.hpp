@@ -9,9 +9,11 @@
 //  * a fragment that can't be fetched fails the download - it is never skipped (a gap
 //    would desync audio and video).
 #include <optional>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
+#include "fdl/engine/SlowWatch.hpp"
 #include "fdl/engine/Transfer.hpp"
 #include "fdl/net/Hls.hpp"
 
@@ -27,7 +29,7 @@ public:
     void fill();
     std::size_t onData(Request& r, const char* data, std::size_t len);
     void onDone(Request& r, CURLcode rc);
-    void sample(Clock::time_point) {}
+    void sample(Clock::time_point now);  // HlsSplit.cpp: spots slow connections
     void resetMeters() {}
     void clearRetries();
     void stop();
@@ -50,6 +52,38 @@ private:
     double weight(std::size_t k) const;  // the entry's share of the progress (its duration)
     void markFetched(std::size_t k, std::int64_t bytes);
     void releaseRequest(Request& r);
+    void retryFragment(std::size_t k, CURLcode rc, long httpCode, const std::string& err);
+
+    // ---- fragments fetched in pieces (HlsSplit.cpp) ----------------------------------------
+    // Two situations leave a fragment on one slow connection: the tail of the download (few
+    // fragments left, connections idle) and a connection that is slow or has decayed (many
+    // servers cap each connection, some only after a burst). Then the unfinished part of a
+    // fragment is cut in two, the second half asked for by a helper request with a Range header
+    // (on a fresh connection when the old one was slow), repeatedly if need be. The pieces are
+    // joined in memory (before decrypting). A server that ignores ranges is noticed, and splitting
+    // stops for the whole download; a failing piece just sends its fragment back to be fetched whole.
+    struct Part {
+        std::int64_t start = 0, end = 0;  // body bytes [start, end)
+        Request* req = nullptr;           // nullptr once done
+        std::string body;
+        bool done = false;
+    };
+    struct Assembly {
+        std::int64_t total = 0;
+        std::vector<Part> parts;          // in order, tiling [0, total)
+    };
+    void trySplit(int active, int limit);
+    bool splitRequest(Request* r, bool recycle);
+    void onPartDone(Request& r, CURLcode rc);
+    void abandonAssembly(std::size_t k);
+    std::int64_t remainingOf(const Request& r) const;  // bytes this request still has to receive, -1 = unknown
+    std::unordered_map<std::size_t, Assembly> asm_;
+    std::vector<bool> noSplit_;      // fragments not to split again (something went wrong with them)
+    std::vector<std::uint8_t> recycles_;  // times a fragment's slow connection was replaced
+    SlowWatch slow_;                 // finds connections worth replacing
+    int replaced_ = 0;               // slow connections replaced so far
+    bool noRanges_ = false;          // the server ignores Range: never split
+    Clock::time_point noSplitUntil_{};
 
     HlsStream stream_;
     std::filesystem::path fragDir_;

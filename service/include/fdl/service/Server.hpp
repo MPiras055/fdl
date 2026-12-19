@@ -16,13 +16,16 @@
 #include <QObject>
 #include <QPointer>
 
+#include <functional>
 #include <set>
+#include <vector>
 
 #include <nlohmann/json_fwd.hpp>
 
 #include "fdl/model/Download.hpp"
 
 class QLocalSocket;
+class QTimer;
 
 namespace fdl {
 
@@ -42,6 +45,7 @@ private:
         QPointer<QLocalSocket> sock;
         QByteArray buffer;
         bool subscribed = false;
+        bool visible = false;  // a window the person can see (a tray helper is not)
         std::set<DownloadId> watching;  // downloads whose segments and connections it wants
     };
 
@@ -52,7 +56,14 @@ private:
     void broadcast(const nlohmann::json& j);
     void sendRow(DownloadId id);
     int subscribers() const;
-    void launchWindow();
+    void launchWindow(bool visible = false);
+    void showWindow(std::int64_t id, std::function<void(const nlohmann::json&)> reply);
+    void checkIdle();
+    QTimer* idleTimer_ = nullptr;
+    std::int64_t idleSince_ = 0;  // seconds, 0 = not idle
+    bool showPending_ = false;
+    std::int64_t showId_ = 0;
+    std::vector<std::function<void(const nlohmann::json&)>> showReplies_;
 
     Service& service_;
     QLocalServer server_;

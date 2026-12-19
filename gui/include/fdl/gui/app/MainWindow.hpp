@@ -14,6 +14,7 @@
 #include "fdl/model/Settings.hpp"
 
 class QLabel;
+class QSpinBox;
 class QSortFilterProxyModel;
 class QAction;
 class QLineEdit;
@@ -44,6 +45,7 @@ public:
     ~MainWindow() override;
 
     void showAndRaise();
+    void showInitial();  // first show: the size the person chose, else maximized
     // A question from the daemon: a download it needs details for (kind "file" or "media").
     void handleAsk(const nlohmann::json& question);
     // The Add dialog: for a link typed or pasted here.
@@ -54,6 +56,8 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* e) override;
+    void showEvent(QShowEvent* e) override;
+    void hideEvent(QHideEvent* e) override;
 
 private:
     void buildUi();
@@ -68,8 +72,11 @@ private:
     void applySettings();
     void onRow(const Row& row);
     void onNotice(const QString& title, const QString& text, bool warning);
+    void onUpdate(const nlohmann::json& status);
+    void updateClicked();
     void askFile(const nlohmann::json& question);
     void askMedia(const nlohmann::json& question);
+    void askPlaylist(const nlohmann::json& question);
     QList<DownloadId> selectedIds() const;
     void removeSelected(bool deleteFiles);
     void pauseDownload(DownloadId id);
@@ -91,6 +98,10 @@ private:
     QAction* smartAction_ = nullptr;
     QTreeWidget* tree_ = nullptr;
     QLabel* status_ = nullptr;
+    QPushButton* updateBtn_ = nullptr;  // "Update available": hidden unless there is something to say
+    std::string updatePhase_, updatePage_, updateVersion_;
+    bool updateManual_ = false;         // fdl cannot replace itself here (Flatpak, package, no key): the release page instead
+    bool updateAsked_ = false;          // the person pressed "Check for updates" (answer them even if nothing is new)
     QLabel *title_ = nullptr, *subtitle_ = nullptr, *disk_ = nullptr, *engine_ = nullptr;
     std::vector<QPushButton*> chips_;
     SpeedCard* speedCard_ = nullptr;
@@ -102,6 +113,9 @@ private:
     QHash<DownloadId, QPointer<ProgressDialog>> progress_;
     bool quitting_ = false;
     bool helper_ = false;
+    QSpinBox* queueSpin_ = nullptr;
+    bool sized_ = false;
+    bool detailEnabled_ = true;  // the connections and speed panel under the list  // the person chose a size earlier
     bool asking_ = false;
     std::deque<nlohmann::json> asks_;
 };

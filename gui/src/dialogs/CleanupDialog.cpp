@@ -10,15 +10,13 @@
 #include <QVBoxLayout>
 
 #include "fdl/gui/app/Format.hpp"
+#include "fdl/gui/ui/DialogKit.hpp"
 
 namespace fdl {
 
 CleanupDialog::CleanupDialog(std::vector<Leftover> items, QWidget* parent) : QDialog(parent), items_(std::move(items)) {
     setWindowTitle(tr("Clean up leftovers"));
     resize(760, 420);
-    auto* intro = new QLabel(tr("Pieces of interrupted downloads that no download in the list will use again. "
-                                "Checked items are moved to the trash."));
-    intro->setWordWrap(true);
     list_ = new QTreeWidget;
     list_->setRootIsDecorated(false);
     list_->setHeaderLabels({tr("Name"), tr("Kind"), tr("Size"), tr("Folder")});
@@ -40,9 +38,14 @@ CleanupDialog::CleanupDialog(std::vector<Leftover> items, QWidget* parent) : QDi
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(list_, &QTreeWidget::itemChanged, this, &CleanupDialog::updateTotal);
 
-    auto* lay = new QVBoxLayout(this);
-    lay->addWidget(intro);
-    lay->addWidget(list_);
+    stylePrimary(buttons, trash);
+    total_->setProperty("subtle", true);
+    list_->setAlternatingRowColors(false);
+    auto* lay = dialogLayout(this);
+    lay->addWidget(dialogHeader(Icon::Trash, tr("Clean up leftovers"),
+                                tr("Pieces of interrupted downloads that no download in the list will use again. "
+                                   "Checked items are moved to the trash.")));
+    lay->addWidget(list_, 1);
     lay->addWidget(total_);
     lay->addWidget(buttons);
     updateTotal();

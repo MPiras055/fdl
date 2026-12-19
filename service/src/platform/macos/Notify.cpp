@@ -15,4 +15,6 @@ void desktopNotify(const QString& title, const QString& text) {
 
 void openPath(const QString& path) { QProcess::startDetached(QStringLiteral("open"), {path}); }
 
+void showInFolder(const QString& file) { QProcess::startDetached(QStringLiteral("open"), {QStringLiteral("-R"), file}); }
+
 }  // namespace fdl::platform

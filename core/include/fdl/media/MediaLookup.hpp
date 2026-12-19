@@ -38,6 +38,17 @@ struct MediaLookupResult {
 MediaLookupResult runMediaLookup(const std::filesystem::path& ytdlp, const std::string& url, const MediaContext& ctx,
                                  const std::stop_token& stop = {});
 
+// A YouTube playlist page (not a video that happens to carry a list= parameter).
+bool isPlaylistUrl(const std::string& url);
+
+struct PlaylistResult {
+    std::optional<PlaylistInfo> info;
+    std::string error;  // when there is no info
+};
+// `yt-dlp --flat-playlist -J`: the entries' ids, titles and addresses, without resolving any of them.
+PlaylistResult runPlaylistLookup(const std::filesystem::path& ytdlp, const std::string& url, const MediaContext& ctx,
+                                 const std::stop_token& stop = {});
+
 // yt-dlp in PATH or the usual per-user places; empty if not installed.
 std::filesystem::path findYtdlp();
 

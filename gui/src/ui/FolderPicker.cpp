@@ -11,6 +11,8 @@
 #include <QMessageBox>
 #include <QToolButton>
 
+#include "fdl/gui/ui/Icons.hpp"
+
 namespace fdl {
 
 namespace {
@@ -23,10 +25,24 @@ QString shortName(const QString& dir) {
 }
 }  // namespace
 
+void pickFolder(QWidget* parent, const QString& title, const QString& start, std::function<void(const QString&)> done) {
+    auto* dlg = new QFileDialog(parent, title, start);
+    dlg->setFileMode(QFileDialog::Directory);
+    dlg->setOption(QFileDialog::ShowDirsOnly);
+    dlg->setOption(QFileDialog::DontUseCustomDirectoryIcons);  // no per-folder icon lookups: they made the stand-in dialog stutter
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowModality(Qt::WindowModal);
+    QObject::connect(dlg, &QFileDialog::fileSelected, dlg, [done = std::move(done)](const QString& f) {
+        if (!f.isEmpty()) done(f);
+    });
+    dlg->open();  // not exec(): the window keeps painting and the event loop keeps running
+}
+
 FolderPicker::FolderPicker(const QString& baseFolder, QWidget* parent) : QWidget(parent), base_(baseFolder) {
     edit_ = new QLineEdit;
     menuButton_ = new QToolButton;
-    menuButton_->setText(QStringLiteral("▾"));
+    menuButton_->setIcon(icon(Icon::ChevronDown));
+    menuButton_->setIconSize(QSize(16, 16));
     menuButton_->setToolTip(tr("Default folder, its sub-folders and recent folders"));
     menuButton_->setPopupMode(QToolButton::InstantPopup);
     menu_ = new QMenu(menuButton_);
@@ -34,7 +50,8 @@ FolderPicker::FolderPicker(const QString& baseFolder, QWidget* parent) : QWidget
     connect(menu_, &QMenu::aboutToShow, this, &FolderPicker::buildMenu);
 
     auto* browse = new QToolButton;
-    browse->setText(QStringLiteral("…"));
+    browse->setIcon(icon(Icon::Folder));
+    browse->setIconSize(QSize(18, 18));
     browse->setToolTip(tr("Browse…"));
     connect(browse, &QToolButton::clicked, this, &FolderPicker::browse);
 
@@ -56,8 +73,7 @@ void FolderPicker::choose(const QString& path) {
 
 void FolderPicker::browse() {
     QString start = path().isEmpty() ? base_ : path();
-    QString d = QFileDialog::getExistingDirectory(this, tr("Save to"), start);
-    if (!d.isEmpty()) choose(d);
+    pickFolder(this, tr("Save to"), start, [this](const QString& d) { choose(d); });
 }
 
 void FolderPicker::newFolder() {

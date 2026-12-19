@@ -10,14 +10,26 @@ public:
     static constexpr double kBetaError = 0.7;     // Server push-back (429/503)
     static constexpr double kBetaPlateau = 0.85;  // Throughput stopped improving
     static constexpr double kImproveRatio = 1.05; // 5% throughput increase required
+    static constexpr double kProbeGain = 1.04;    // a probe step must add this much throughput
+    static constexpr double kProbeStep = 2.0;
+    static constexpr int kHoldUpdates = 3;        // updates to wait after a probe that didn't pay off
 
     // `plateauBackoff` = false: for many small independent requests (HLS fragments), where
     // a flat throughput means the link is full, not that connections stopped helping. Only
     // server push-back shrinks the window then, and it regrows by one per update.
-    explicit ConnectionController(int maxConns = 8, int initial = 2, bool plateauBackoff = true)
-        : max_(std::max(1, maxConns)),
+    //
+    // `ceiling` > maxConns (many-small-requests mode only): when the window is full and the
+    // link isn't, each request wastes its server's time-to-first-byte, so more requests in
+    // flight raise throughput. The controller probes upward two at a time and keeps a step
+    // only if throughput rose by at least kProbeGain; a flat link ends the probing for a
+    // while (longer each time), and any push-back ends it for good.
+    explicit ConnectionController(int maxConns = 8, int initial = 2, bool plateauBackoff = true, int ceiling = 0)
+        : base_(std::max(1, maxConns)),
+          max_(std::max(base_, static_cast<double>(ceiling))),
           cwnd_(std::clamp(initial, 1, std::max(1, maxConns))),
           plateau_(plateauBackoff) {}
+
+    [[nodiscard]] int ceiling() const noexcept { return static_cast<int>(max_); }
 
     [[nodiscard]] int target() const noexcept {
         return std::max(1, static_cast<int>(std::lround(cwnd_)));
@@ -29,13 +41,33 @@ public:
     void update(double speed, int errors, int active, double now) {
         if (errors > 0) {
             backoff(kBetaError, now);
+            if (!plateau_) {  // the server objects to this many: no more probing
+                max_ = base_;
+                cwnd_ = std::min(cwnd_, max_);
+            }
+            probing_ = false;
             lastSpeed_ = speed;
             return;
         }
 
         const bool saturated = active >= target();
         if (!plateau_) {
-            if (saturated) cwnd_ = std::min(max_, cwnd_ + 1.0);
+            if (probing_) {  // was the last step up worth it?
+                probing_ = false;
+                if (speed < probeFrom_ * kProbeGain) {
+                    cwnd_ = std::max(base_, cwnd_ - kProbeStep);
+                    hold_ = kHoldUpdates << std::min(failedProbes_++, 4);
+                }
+            }
+            if (hold_ > 0) --hold_;
+            else if (saturated) {
+                if (cwnd_ < base_) cwnd_ = std::min(base_, cwnd_ + 1.0);
+                else if (cwnd_ < max_) {
+                    probeFrom_ = speed;
+                    cwnd_ = std::min(max_, cwnd_ + kProbeStep);
+                    probing_ = true;
+                }
+            }
             lastSpeed_ = speed;
             return;
         }
@@ -95,7 +127,8 @@ private:
         flat_ = 0;
     }
 
-    double max_;
+    double base_;  // what the user allows
+    double max_;   // what probing may reach
     double cwnd_;
     double wmax_ = 0.0;
     double k_ = 0.0;
@@ -104,6 +137,10 @@ private:
     bool plateau_ = true;
     bool slowStart_ = true;
     int flat_ = 0;
+    bool probing_ = false;
+    double probeFrom_ = 0.0;
+    int hold_ = 0;
+    int failedProbes_ = 0;
 };
 
 }  // namespace fdl

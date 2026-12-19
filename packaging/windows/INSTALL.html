@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Add the fdl extension to your browser</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 42rem; margin: 3rem auto; padding: 0 1rem; color: #222; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.1rem; margin-top: 2rem; }
+  code { background: #eee; padding: .1em .35em; border-radius: 4px; }
+</style>
+<h1>Add the fdl extension to your browser</h1>
+<p>fdl is installed and works from its own window. The browser extension is what lets fdl take over
+downloads, show a download button on videos and open <code>magnet:</code> links.</p>
+
+<h2>Chrome, Edge, Brave, Vivaldi, Opera, Chromium</h2>
+<p>If the installer found the extension in your browser's store, the browser shows a message the next
+time it starts: <b>"fdl integration was added. Enable it?"</b> &mdash; choose <b>Enable</b>.</p>
+<p>Otherwise load it from the folder next to this page:</p>
+<ol>
+  <li>Open <code>chrome://extensions</code> (Edge: <code>edge://extensions</code>) and turn on <b>Developer mode</b>.</li>
+  <li>Click <b>Load unpacked</b> and choose the <code>extension</code> folder that contains this page.</li>
+</ol>
+
+<h2>Firefox</h2>
+<p>If a signed add-on came with this version, Firefox offers to enable it at its next start. Otherwise
+open <code>about:debugging#/runtime/this-firefox</code>, click <b>Load Temporary Add-on</b> and choose
+<code>manifest.json</code> in the <code>extension</code> folder (temporary add-ons last until Firefox closes).</p>
+
+<p>If a download is not taken over, check that the extension's switch in its popup is on, then restart the browser.</p>

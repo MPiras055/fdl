@@ -77,7 +77,8 @@ DetailPane::DetailPane(QWidget* parent) : QWidget(parent) {
     resume_ = value(g, 2, 1, tr("Resume"));
     connections_ = value(g, 3, 1, tr("Connections"));
     added_ = value(g, 3, 0, tr("Added"));
-    g->setRowStretch(4, 1);
+    network_ = value(g, 4, 0, tr("Network"), Qt::ElideRight);
+    g->setRowStretch(5, 1);
     tabs_->addTab(infoPage, tr("Info"));
 
     // The name of the download in the tab bar's corner.
@@ -188,6 +189,19 @@ void DetailPane::refresh() {
     connections_->setText(live && i.maxConnections > 0 ? QStringLiteral("%1 / %2").arg(i.activeConnections).arg(i.maxConnections)
                                                        : QStringLiteral("–"));
     badge_->setVisible(live && i.maxConnections > 1);
+    // Where the time goes: how many requests, the server's delay before the first byte, and what was received but not kept.
+    if (i.requests > 0) {
+        QString net = tr("%1 requests").arg(i.requests);
+        if (i.avgWaitMs > 0) net += tr(" · %1 ms wait each").arg(i.avgWaitMs, 0, 'f', 0);
+        net += tr(" · %1 connections").arg(i.newConnections);
+        if (i.failedRequests > 0) net += tr(" · %1 failed").arg(i.failedRequests);
+        const double lost = double(i.wireBytes) - double(i.downloaded);
+        if (i.wireBytes > 0 && lost > 0.005 * double(i.wireBytes))
+            net += tr(" · %1 discarded (%2%)").arg(humanSize(lost)).arg(100.0 * lost / double(i.wireBytes), 0, 'f', 1);
+        network_->setText(net);
+    } else {
+        network_->setText(QStringLiteral("–"));
+    }
     added_->setText(r.addedAt > 0 ? QDateTime::fromSecsSinceEpoch(r.addedAt).toString(QStringLiteral("d MMM yyyy, hh:mm")) : QString());
 }
 

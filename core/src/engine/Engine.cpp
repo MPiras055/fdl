@@ -155,8 +155,10 @@ public:
         if (*t.ioFailed && !t.finishing) return failed(t, "disk write failed");
         t.meter.sample(t.visit([](const auto& tr) { return tr.downloaded(); }), now);
         t.speed = t.meter.bytesPerSecond();
+        t.shown.sample(t.visit([](const auto& tr) { return tr.downloaded(); }), now);
         t.visit([&](auto& tr) { tr.sample(now); });
-        if (now - t.lastControl >= kControlInterval) t.updateControl(now);
+        // Many small requests settle within a second, so their window is judged twice as often.
+        if (now - t.lastControl >= (std::holds_alternative<HlsTransfer>(*t.transfer) ? kControlInterval / 2 : kControlInterval)) t.updateControl(now);
         t.visit([](auto& tr) { tr.fill(); });
         if (t.state != State::Downloading) return;
         if (now - t.lastFlush >= kFlushInterval) flushSidecar(t);
@@ -185,6 +187,7 @@ public:
 
     void startDownloading(Task& t) {
         t.meter.reset();
+        t.shown.reset();
         t.resetControl(settings.adaptiveConnections);
         t.visit([](auto& tr) { tr.resetMeters(); });
         flushSidecar(t);
@@ -232,10 +235,24 @@ public:
                 err = "disk write failed";
             } else {
                 if (size >= 0) file->resize(size);
-                file->close();
+                fs::create_directories(final.parent_path(), ec);  // the folder may have been removed meanwhile
                 if (fs::exists(final, ec)) final = pickFreePath(final);  // something appeared there meanwhile
-                fs::rename(paths.part, final, ec);
-                if (ec) err = "cannot rename: " + ec.message();
+                if (!fs::exists(paths.part, ec)) {
+                    // The partial file was deleted under us (a cleanup, the user, a sync tool). The data is
+                    // still reachable through the open handle: keep it rather than lose a long download.
+                    if (!file->saveCopy(final)) err = "the partial file " + paths.part.filename().string() + " disappeared and could not be recovered";
+                    file->close();
+                } else {
+                    file->close();
+                    fs::rename(paths.part, final, ec);
+                    if (ec) {
+                        // Across file systems (or onto a share) rename can't work: copy, then drop the original.
+                        std::error_code cp;
+                        fs::copy_file(paths.part, final, fs::copy_options::overwrite_existing, cp);
+                        if (cp) err = "cannot move the finished file to " + final.parent_path().string() + ": " + ec.message();
+                        else fs::remove(paths.part, cp);
+                    }
+                }
             }
             if (err.empty()) {
                 fs::remove(paths.sidecar, ec);
@@ -300,13 +317,18 @@ public:
         i.fileName = t.paths.final.empty() ? t.req.fileName : t.paths.final.filename().string();
         i.state = t.state;
         i.error = t.error;
-        i.speed = t.state == State::Downloading ? t.speed : 0;
+        i.speed = t.state == State::Downloading ? t.shown.bytesPerSecond() : 0;
         t.visit([&](const auto& tr) {
             i.resumable = tr.resumable();
             i.activeConnections = tr.activeRequests();
             tr.describe(i);
         });
-        if (i.size > 0 && t.speed > 1) i.eta = static_cast<double>(i.size - i.downloaded) / t.speed;
+        if (i.size > 0 && t.state == State::Downloading) i.eta = t.shown.eta(i.size - i.downloaded, Clock::now());
+        i.wireBytes = t.stats.wireBytes;
+        i.requests = t.stats.requests;
+        i.failedRequests = t.stats.failed;
+        i.newConnections = t.stats.newConnections;
+        i.avgWaitMs = t.stats.requests > 0 ? t.stats.waitSeconds * 1000.0 / t.stats.requests : 0;
         i.extract = t.extract;
         t.dirty = false;
         t.lastEvent = Clock::now();

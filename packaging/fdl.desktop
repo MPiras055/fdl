@@ -6,6 +6,7 @@ Comment=Segmented download manager
 Exec=fdl-gui %U
 Icon=folder-download
 Terminal=false
+MimeType=x-scheme-handler/magnet;application/x-bittorrent;
 Categories=Network;FileTransfer;
 StartupNotify=false
 NoDisplay=false

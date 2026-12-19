@@ -33,6 +33,8 @@ public:
     void send(const nlohmann::json& msg);
     void pause(DownloadId id);
     void resume(DownloadId id);
+    void restart(DownloadId id);
+    void sendPresence(bool visible);
     void remove(DownloadId id, bool deleteFiles);
     void watch(const std::vector<DownloadId>& ids);  // whose segments and connections the open progress dialogs need
     void setSettings(const Settings& s, bool forgetHabits);
@@ -41,6 +43,8 @@ public:
     void addConfirmed(const DownloadRequest& req, bool startNow, bool dirChanged, bool renamed);
     void answer(std::int64_t askId, const nlohmann::json& answer);
     void quitDaemon();
+    void checkForUpdates();
+    void installUpdate();
 
     // The picture as the daemon last told it (valid after start()). The window reads it once
     // when it is built, then calls ready(): from then on, events are emitted as they come.
@@ -54,8 +58,10 @@ signals:
     void rowRemoved(fdl::DownloadId id);
     void settingsChanged(const fdl::Settings& settings);
     void asked(const nlohmann::json& question);
-    void showRequested();
+    void byeReceived();  // the engine is quitting because it was idle
+    void showRequested(fdl::DownloadId id);  // 0: just the window
     void notice(const QString& title, const QString& text, bool warning);
+    void updateChanged(const nlohmann::json& status);  // {"phase": "available" | "downloading" | ..., "version": ...}
     void lost();  // the daemon went away
 
 private:

@@ -8,6 +8,7 @@
 //    segment table for resuming.
 #include <vector>
 
+#include "fdl/engine/SlowWatch.hpp"
 #include "fdl/engine/Transfer.hpp"
 #include "fdl/model/Segment.hpp"
 #include "fdl/net/Probe.hpp"
@@ -53,9 +54,12 @@ private:
         Request* req = nullptr;  // nullptr when idle
         Clock::time_point retryAt{};
         int retries = 0;
+        bool fresh = false;      // its next request must not reuse a connection (the last one was slow)
         SpeedMeter meter{std::chrono::seconds(3)};  // this connection's speed
     };
     SegmentTable table_;
+    SlowWatch slow_;         // finds connections worth replacing
+    int replaced_ = 0;       // slow connections replaced so far
     std::vector<Conn> conns_;
 };
 

@@ -57,6 +57,7 @@ void to_json(nlohmann::json& j, const Settings& s) {
         {"deleteArchiveAfterExtract", s.deleteArchiveAfterExtract},
         {"extractThreads", s.extractThreads},
         {"maxConcurrent", s.maxConcurrent},
+        {"idleQuitMinutes", s.idleQuitMinutes},
         {"speedLimit", s.speedLimit},
         {"proxy", s.proxy},
         {"userAgent", s.userAgent},
@@ -64,6 +65,7 @@ void to_json(nlohmann::json& j, const Settings& s) {
         {"smartDownloads", s.smartDownloads},
         {"theme", s.theme},
         {"accent", s.accent},
+        {"checkForUpdates", s.checkForUpdates},
         {"monitorClipboard", s.monitorClipboard},
         {"clipboardExtensions", s.clipboardExtensions},
         {"schedule", {{"enabled", s.schedule.enabled}, {"start", s.schedule.startMinute}, {"stop", s.schedule.stopMinute}}},
@@ -82,6 +84,7 @@ void from_json(const nlohmann::json& j, Settings& s) {
     s.deleteArchiveAfterExtract = j.value("deleteArchiveAfterExtract", d.deleteArchiveAfterExtract);
     s.extractThreads = std::clamp(j.value("extractThreads", d.extractThreads), 0, 64);
     s.maxConcurrent = std::clamp(j.value("maxConcurrent", d.maxConcurrent), 1, 64);
+    s.idleQuitMinutes = std::clamp(j.value("idleQuitMinutes", d.idleQuitMinutes), 0, 1440);
     s.speedLimit = std::max<std::int64_t>(0, j.value("speedLimit", d.speedLimit));
     s.subtitleLanguages = j.value("subtitleLanguages", d.subtitleLanguages);
     s.subtitleFormat = j.value("subtitleFormat", d.subtitleFormat) == "srt" ? "srt" : "vtt";
@@ -95,6 +98,7 @@ void from_json(const nlohmann::json& j, Settings& s) {
     if (const char* known[] = {"blue", "violet", "cyan", "emerald", "amber", "rose", "graphite"};
         std::none_of(std::begin(known), std::end(known), [&](const char* k) { return s.accent == k; }))
         s.accent = "blue";
+    s.checkForUpdates = j.value("checkForUpdates", d.checkForUpdates);
     s.monitorClipboard = j.value("monitorClipboard", d.monitorClipboard);
     s.clipboardExtensions = j.value("clipboardExtensions", d.clipboardExtensions);
     s.schedule = d.schedule;

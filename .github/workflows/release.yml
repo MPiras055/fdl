@@ -1,0 +1,159 @@
+# Publishing a release: push a tag "v<VERSION>" (the VERSION file must say the same).
+#   git tag v1.2.3 && git push origin v1.2.3
+# Builds the Linux tarball, the Windows installer + portable zip and the extension packages,
+# signs the checksums, and creates the GitHub release with everything attached. fdl's own
+# updater, and Firefox, read their updates from that release (docs/RELEASING.md).
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  # Baked into the binaries: where to look for updates and which key their signature must match.
+  UPDATE_REPO: ${{ github.repository }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          version="$(head -n1 VERSION | tr -d '[:space:]')"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the VERSION file (v$version)"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: A signing key must be configured
+        run: |
+          test -s packaging/update-pubkey.txt || { echo "::warning::packaging/update-pubkey.txt is missing: this release cannot update installed copies by itself"; }
+
+  linux:
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build qt6-base-dev libcurl4-openssl-dev libssl-dev libsqlite3-dev \
+            libarchive-dev nlohmann-json3-dev catch2 libtorrent-rasterbar-dev ffmpeg python3
+      - name: Build
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFDL_UPDATE_REPO="$UPDATE_REPO"
+          cmake --build build
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure --timeout 300
+      - name: Package
+        run: packaging/release/make-linux-tarball.sh build dist
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: dist/*.tar.gz, if-no-files-found: error }
+
+  windows:
+    needs: check
+    runs-on: windows-2022
+    env:
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\vcpkg-cache,readwrite
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.7.*
+          arch: win64_msvc2019_64
+          cache: true
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON -DFDL_UPDATE_REPO="$env:UPDATE_REPO"
+          cmake --build build
+      - name: Unit tests
+        run: ctest --test-dir build -R unit --output-on-failure
+      - name: Installer
+        shell: pwsh
+        run: |
+          $env:PATH += ";C:\Program Files (x86)\Inno Setup 6"
+          powershell -File packaging\windows\build.ps1 -BuildDir build -OutDir dist
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: "dist/*.exe\ndist/*.zip", if-no-files-found: error }
+
+  extension:
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          v="${{ needs.check.outputs.version }}"
+          mkdir dist
+          # Chromium family: with the fixed key (the id the native host trusts) and without (for the stores)
+          python3 -I packaging/release/make-extension.py --zip "dist/fdl-extension-$v-chromium.zip" extension "$v"
+          python3 -I packaging/release/make-extension.py --zip "dist/fdl-extension-$v-chromium-store.zip" --no-key extension "$v"
+          python3 -I packaging/release/make-extension.py --xpi dist/unsigned.xpi \
+            --update-url "https://github.com/${{ github.repository }}/releases/latest/download/updates.json" extension "$v"
+      - name: Sign the Firefox add-on (AMO, unlisted)
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          v="${{ needs.check.outputs.version }}"
+          if [ -z "$WEB_EXT_API_KEY" ]; then
+            echo "::warning::no AMO credentials: the Firefox add-on is attached unsigned (Firefox will only load it temporarily)"
+            mv dist/unsigned.xpi "dist/fdl-extension-$v-firefox-unsigned.xpi"
+          else
+            mkdir x && cd x && unzip -q ../dist/unsigned.xpi && cd ..
+            npx --yes web-ext sign --source-dir x --artifacts-dir signed --channel unlisted
+            mv signed/*.xpi "dist/fdl-extension-$v-firefox.xpi"
+            rm dist/unsigned.xpi
+            python3 -I packaging/release/make-updates-json.py "$v" "dist/fdl-extension-$v-firefox.xpi" \
+              "https://github.com/${{ github.repository }}/releases/download/v$v/fdl-extension-$v-firefox.xpi" > dist/updates.json
+          fi
+      - uses: actions/upload-artifact@v4
+        with: { name: extension, path: dist/*, if-no-files-found: error }
+
+  publish:
+    needs: [check, linux, windows, extension]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts, merge-multiple: true }
+      - name: Checksums and signature
+        env:
+          FDL_UPDATE_SIGNING_KEY: ${{ secrets.FDL_UPDATE_SIGNING_KEY }}
+        run: |
+          ls -l artifacts
+          packaging/release/sign-sums.sh artifacts
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ needs.check.outputs.version }}"
+          flags=""
+          case "$v" in *-*) flags="--prerelease" ;; esac
+          cat > notes.md <<NOTES
+          ## Install
+          - **Windows:** run \`fdl-$v-windows-x64-setup.exe\` (no administrator rights needed). It installs fdl, downloads yt-dlp and ffmpeg and connects Chrome, Edge, Brave, Firefox and other browsers. \`...-portable.zip\` needs no installer.
+          - **Linux:** \`tar xzf fdl-$v-linux-x86_64.tar.gz && ./fdl-$v-linux-x86_64/install.sh\` (installs libraries and yt-dlp when you agree).
+          - **Browser extension:** the installers set it up; files for manual installs are attached (\`fdl-extension-*\`).
+          - fdl updates itself from these releases (Options > Check for updates). Files are listed in \`SHA256SUMS\`, signed in \`SHA256SUMS.sig\`.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" artifacts/* $flags --title "fdl $v" --notes-file notes.md --generate-notes

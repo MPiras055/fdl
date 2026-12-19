@@ -1,4 +1,5 @@
 // Headless front-end for the fdl engine: one download, progress on stderr.
+#include "fdl/Version.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -122,6 +123,7 @@ int main(int argc, char** argv) {
             return argv[++i];
         };
         if (a == "-h" || a == "--help") { usage(); return 0; }
+        if (a == "--version") { std::printf("fdl %s\n", fdl::kVersion); return 0; }
         else if (a == "-n") req.connections = std::atoi(next().c_str());
         else if (a == "-o") {
             std::filesystem::path p = next();
@@ -210,6 +212,11 @@ int main(int argc, char** argv) {
     switch (last.state) {
     case fdl::State::Completed:
         if (!quiet) std::cerr << "saved " << last.path << " (" << human(static_cast<double>(last.downloaded)) << ")\n";
+        if (!quiet && last.requests > 0) {
+            std::fprintf(stderr, "network: %d requests (%d failed), %d connections opened, %.0f ms average wait, %s received for %s kept\n",
+                         last.requests, last.failedRequests, last.newConnections, last.avgWaitMs,
+                         human(static_cast<double>(last.wireBytes)).c_str(), human(static_cast<double>(last.downloaded)).c_str());
+        }
         std::cout << last.path << "\n";
         if (last.extract.active) {
             if (!last.extract.error.empty()) {

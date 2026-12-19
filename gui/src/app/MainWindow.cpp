@@ -23,6 +23,10 @@
 #include <QScreen>
 #include <QSettings>
 #include <QSignalBlocker>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QSpinBox>
+#include <QWindow>
 #include <QSortFilterProxyModel>
 #include <QSplitter>
 #include <QStackedLayout>
@@ -53,6 +57,7 @@
 #include "fdl/gui/dialogs/SettingsDialog.hpp"
 #include "fdl/gui/dialogs/CleanupDialog.hpp"
 #include "fdl/gui/dialogs/MediaDownloadDialog.hpp"
+#include "fdl/gui/dialogs/PlaylistDialog.hpp"
 #include "fdl/gui/ui/DetailPane.hpp"
 #include "fdl/gui/ui/Icons.hpp"
 #include "fdl/gui/ui/SpeedCard.hpp"
@@ -196,7 +201,8 @@ MainWindow::MainWindow(Client& client, bool helper, QWidget* parent)
 
     buildUi();
     // Where the window was last (Qt keeps a restored window on a screen that exists).
-    restoreGeometry(QSettings(QStringLiteral("fdl"), QStringLiteral("fdl")).value(QStringLiteral("window/geometry")).toByteArray());
+    // A size the person chose is kept; without one the window opens maximized (showInitial).
+    sized_ = restoreGeometry(QSettings(QStringLiteral("fdl"), QStringLiteral("fdl")).value(QStringLiteral("window/geometry")).toByteArray());
     if (!helper_) buildTray();
 
     clipboard_ = new ClipboardWatcher(this);
@@ -211,6 +217,7 @@ MainWindow::MainWindow(Client& client, bool helper, QWidget* parent)
     });
     connect(&client_, &Client::snapshot, this, [this](const std::vector<Row>& rows, const Settings& s) {
         settings_ = s;
+        client_.sendPresence(isVisible());  // a new connection knows nothing yet
         for (const auto& r : rows) model_->upsert(r);
         applySettings();
         rebuildCategoryTree();
@@ -223,8 +230,23 @@ MainWindow::MainWindow(Client& client, bool helper, QWidget* parent)
         syncSmartUi();
     });
     connect(&client_, &Client::asked, this, &MainWindow::handleAsk);
-    connect(&client_, &Client::showRequested, this, &MainWindow::showAndRaise);
+    connect(&client_, &Client::showRequested, this, [this](DownloadId id) {
+        showAndRaise();
+        if (id <= 0) return;
+        for (int k = 0; k < filter_->rowCount(); ++k)
+            if (filter_->index(k, 0).data(DownloadModel::IdRole).toLongLong() == id) {
+                view_->setCurrentIndex(filter_->index(k, 0));
+                view_->scrollTo(filter_->index(k, 0));
+                break;
+            }
+    });
     connect(&client_, &Client::notice, this, &MainWindow::onNotice);
+    connect(&client_, &Client::updateChanged, this, &MainWindow::onUpdate);
+    connect(&client_, &Client::byeReceived, this, [this] {
+        if (isVisible()) return;  // somebody is looking: the engine will be started again on the next action
+        quitting_ = true;
+        qApp->quit();
+    });
     connect(&client_, &Client::lost, this, [this] {
         engine_->setText(tr("Engine reconnecting…"));
         statusBar()->showMessage(tr("Lost the connection to the download engine - reconnecting…"));
@@ -314,6 +336,21 @@ void MainWindow::buildUi() {
     optionsMenu->addAction(tr("Options…"), this, [this] { openSettings(SettingsDialog::General); });
     optionsMenu->addAction(tr("Scheduler…"), this, [this] { openSettings(SettingsDialog::Scheduler); });
     optionsMenu->addAction(tr("Clean up leftovers…"), this, &MainWindow::cleanUpLeftovers);
+    optionsMenu->addAction(tr("Check for updates"), this, [this] {
+        updateAsked_ = true;
+        statusBar()->showMessage(tr("Looking for a newer version…"), 5000);
+        client_.checkForUpdates();
+    });
+    optionsMenu->addSeparator();
+    auto* panel = optionsMenu->addAction(tr("Show the connections and speed panel"));
+    panel->setCheckable(true);
+    detailEnabled_ = QSettings(QStringLiteral("fdl"), QStringLiteral("fdl")).value(QStringLiteral("ui/detailPanel"), true).toBool();
+    panel->setChecked(detailEnabled_);
+    connect(panel, &QAction::toggled, this, [this](bool on) {
+        detailEnabled_ = on;
+        QSettings(QStringLiteral("fdl"), QStringLiteral("fdl")).setValue(QStringLiteral("ui/detailPanel"), on);
+        showDetail();
+    });
     options->setMenu(optionsMenu);
     themeBtn_ = new QToolButton;
     themeBtn_->setObjectName(QStringLiteral("footerButton"));
@@ -473,12 +510,19 @@ void MainWindow::buildUi() {
         if (!r) return;
         switch (r->info.state) {
         case State::Completed:
-            QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(QString::fromStdString(r->rec.path)).absolutePath()));
+            client_.send({{"type", "open"}, {"id", id}, {"folder", true}});  // the file manager, the file selected
             break;
         case State::Paused:
         case State::Failed: resumeDownload(id); break;
         default: pauseDownload(id); break;
         }
+    });
+    // With the panel off, clicking a download that isn't finished opens its progress window.
+    connect(view_, &QListView::clicked, this, [this](const QModelIndex& idx) {
+        if (detailEnabled_) return;
+        auto id = idx.data(DownloadModel::IdRole).toLongLong();
+        auto* r = model_->find(id);
+        if (r && r->info.state != State::Completed) openProgress(id);
     });
     connect(view_, &QListView::doubleClicked, this, [this](const QModelIndex& idx) {
         auto id = idx.data(DownloadModel::IdRole).toLongLong();
@@ -538,6 +582,28 @@ void MainWindow::buildUi() {
     engine_->setProperty("pill", true);
     statusBar()->setSizeGripEnabled(false);
     statusBar()->addWidget(status_, 1);
+    // The queue: how many downloads run at once; the others wait their turn.
+    queueSpin_ = new QSpinBox;
+    queueSpin_->setRange(1, 64);
+    queueSpin_->setPrefix(tr("Running at once: "));
+    queueSpin_->setFixedHeight(28);  // as tall as the status chips beside it, not a form field
+    queueSpin_->setStyleSheet(QStringLiteral("QSpinBox { padding: 0 22px 0 10px; border-radius: 8px; } "
+                                             "QSpinBox::up-button, QSpinBox::down-button { width: 18px; }"));
+    queueSpin_->setToolTip(tr("How many downloads run at the same time; the rest wait in the queue."));
+    queueSpin_->setValue(settings_.maxConcurrent);
+    connect(queueSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int n) {
+        if (n == settings_.maxConcurrent) return;
+        settings_.maxConcurrent = n;
+        client_.setSettings(settings_, false);
+    });
+    updateBtn_ = new QPushButton;
+    updateBtn_->setProperty("pill", true);
+    updateBtn_->setCursor(Qt::PointingHandCursor);
+    updateBtn_->setFlat(true);
+    updateBtn_->hide();
+    connect(updateBtn_, &QPushButton::clicked, this, &MainWindow::updateClicked);
+    statusBar()->addPermanentWidget(updateBtn_);
+    statusBar()->addPermanentWidget(queueSpin_);
     statusBar()->addPermanentWidget(disk_);
     statusBar()->addPermanentWidget(engine_);
     rebuildCategoryTree();
@@ -561,7 +627,7 @@ void MainWindow::buildUi() {
 
 void MainWindow::showDetail() {
     auto sel = selectedIds();
-    const Row* r = sel.size() == 1 ? model_->find(sel.front()) : nullptr;
+    const Row* r = detailEnabled_ && sel.size() == 1 ? model_->find(sel.front()) : nullptr;
     const DownloadId before = detail_->id();
     const bool wasHidden = detail_->isHidden();
     detail_->setRow(r);
@@ -711,6 +777,10 @@ void MainWindow::applySettings() {
         themeBtn_->setIcon(icon(tokens().dark ? Icon::Sun : Icon::Moon));
         themeBtn_->setToolTip(tokens().dark ? tr("Switch to the light theme") : tr("Switch to the dark theme"));
     }
+    if (queueSpin_) {
+        QSignalBlocker block(queueSpin_);
+        queueSpin_->setValue(settings_.maxConcurrent);
+    }
     clipboard_->setEnabled(settings_.monitorClipboard && !helper_);
     clipboard_->setExtensions(toQStringList(settings_.clipboardExtensions));
 }
@@ -746,6 +816,39 @@ void MainWindow::saveScreenshots(const QString& base) {
     pick(running);
     settle(2500);
     grab().save(base + QStringLiteral("-main.png"));
+    // The Add dialog for a real address: after the server's answer, and before it (nothing may move).
+    for (const auto& r : model_->rows())
+        if (r.info.state == State::Downloading) {
+            DownloadRequest req;
+            req.url = r.info.url;
+            AddDownloadDialog dlg(settings_, req, nullptr);
+            dlg.show();
+            QCoreApplication::processEvents();
+            const QSize before = dlg.size();
+            dlg.grab().save(base + QStringLiteral("-add-checking.png"));
+            settle(1500);
+            std::fprintf(stderr, "add dialog size: %dx%d while checking, %dx%d after the answer\n", before.width(), before.height(),
+                         dlg.width(), dlg.height());
+            dlg.grab().save(base + QStringLiteral("-add.png"));
+            break;
+        }
+    {   // the other dialogs, with sample content
+        SettingsDialog settings(settings_, nullptr);
+        settings.show();
+        QCoreApplication::processEvents();
+        settings.grab().save(base + QStringLiteral("-settings.png"));
+        CleanupDialog cleanup({{"/tmp/example.mkv.part", 734003200, "Partial download"}, {"/tmp/clip.fdl.json", 2048, "Resume data"}}, nullptr);
+        cleanup.show();
+        QCoreApplication::processEvents();
+        cleanup.grab().save(base + QStringLiteral("-cleanup.png"));
+        nlohmann::json q{{"title", "Minutes with the co-founder"}, {"entries", nlohmann::json::array()}};
+        for (int i = 1; i <= 12; ++i)
+            q["entries"].push_back({{"title", "Part " + std::to_string(i) + ": a talk about video"}, {"duration", 120.0 + i * 37}, {"available", i != 5}});
+        PlaylistDialog playlist(q, nullptr);
+        playlist.show();
+        QCoreApplication::processEvents();
+        playlist.grab().save(base + QStringLiteral("-playlist.png"));
+    }
     for (const auto& r : model_->rows())
         if (r.info.state == State::Downloading) {
             openProgress(r.rec.id);
@@ -763,16 +866,87 @@ void MainWindow::saveScreenshots(const QString& base) {
         }
 }
 
+void MainWindow::showInitial() {
+    if (sized_) show();
+    else showMaximized();
+}
+
 void MainWindow::showAndRaise() {
     helper_ = false;  // somebody wants the window: it stays
-    showNormal();
+    if (isMinimized()) setWindowState(windowState() & ~Qt::WindowMinimized);
+    if (!isVisible()) showInitial();  // an already open window keeps its size and state
     raise();
     activateWindow();
+    if (windowHandle()) windowHandle()->requestActivate();
+    // Wayland compositors may refuse to move focus to a window that nobody clicked in: then the
+    // best that can be done is to make the window flag itself ("fdl is ready", the taskbar).
+    QTimer::singleShot(500, this, [this] {
+        if (isActiveWindow()) return;
+        // Qt can't flag a window on Wayland, but the desktop can: a notification from fdl whose
+        // click the shell answers by focusing fdl's window (it has the click, we don't).
+        static const QString exe = QStandardPaths::findExecutable(QStringLiteral("notify-send"));
+        if (exe.isEmpty()) return;
+        QProcess::startDetached(exe, {QStringLiteral("-a"), QStringLiteral("fdl"), QStringLiteral("-h"), QStringLiteral("string:desktop-entry:fdl"),
+                                      QStringLiteral("-i"), QStringLiteral("folder-download"), tr("fdl is open"),
+                                      tr("The desktop wouldn't bring the window to the front by itself: click here.")});
+    });
 }
 
 void MainWindow::onRow(const Row& row) {
     model_->upsert(row);
     filter_->invalidate();
+}
+
+// The self-updater's state (see service/.../Updater.hpp): a chip in the status bar while there is
+// something to do, a message when the person asked and nothing is new.
+void MainWindow::onUpdate(const nlohmann::json& s) {
+    updatePhase_ = s.value("phase", std::string{});
+    updateVersion_ = s.value("version", std::string{});
+    updatePage_ = s.value("page", std::string{});
+    updateManual_ = s.value("manual", false);
+    const QString version = QString::fromStdString(updateVersion_);
+    QString text;
+    if (updatePhase_ == "available") text = tr("Update %1 available").arg(version);
+    else if (updatePhase_ == "downloading") {
+        const auto total = s.value("total", std::int64_t{0}), done = s.value("done", std::int64_t{0});
+        text = total > 0 ? tr("Downloading update… %1%").arg(static_cast<int>(done * 100 / total)) : tr("Downloading update…");
+    } else if (updatePhase_ == "installing") text = tr("Installing update…");
+    else if (updatePhase_ == "installed") text = tr("Updated to %1: restart fdl").arg(version);
+    else if (updatePhase_ == "failed" && updateAsked_) text = tr("Update failed");
+    updateBtn_->setText(text);
+    updateBtn_->setToolTip(QString::fromStdString(s.value("error", std::string{})));
+    updateBtn_->setVisible(!text.isEmpty());
+    if (updateAsked_ && updatePhase_ == "uptodate") {
+        updateAsked_ = false;
+        statusBar()->showMessage(tr("fdl is up to date (%1)").arg(QString::fromStdString(s.value("current", std::string{}))), 6000);
+    } else if (updateAsked_ && updatePhase_ == "failed") {
+        updateAsked_ = false;
+        QMessageBox::warning(this, tr("Update"), QString::fromStdString(s.value("error", std::string{})));
+    } else if (updatePhase_ == "available" && updateAsked_) {
+        updateAsked_ = false;
+        updateClicked();
+    }
+}
+
+void MainWindow::updateClicked() {
+    auto openPage = [this] { if (!updatePage_.empty()) QDesktopServices::openUrl(QUrl(QString::fromStdString(updatePage_))); };
+    if (updatePhase_ == "installed") {
+        QMessageBox::information(this, tr("Update installed"), tr("fdl %1 is installed. Quit fdl from the tray icon and start it again to use it.").arg(QString::fromStdString(updateVersion_)));
+    } else if (updatePhase_ == "available") {
+        QMessageBox box(this);
+        box.setWindowTitle(tr("Update available"));
+        box.setText(tr("fdl %1 is available.").arg(QString::fromStdString(updateVersion_)));
+        box.setInformativeText(updateManual_ ? tr("This copy of fdl cannot update itself (it was installed by a package manager or Flatpak): update it the way you installed it, or download the new version from the release page.")
+                                             : tr("Downloads in progress are kept: they continue after the restart."));
+        auto* install = updateManual_ ? nullptr : box.addButton(tr("Install now"), QMessageBox::AcceptRole);
+        auto* page = box.addButton(tr("Release page"), QMessageBox::ActionRole);
+        box.addButton(tr("Later"), QMessageBox::RejectRole);
+        box.exec();
+        if (install && box.clickedButton() == install) client_.installUpdate();
+        else if (box.clickedButton() == page) openPage();
+    } else if (updatePhase_ == "failed") {
+        openPage();
+    }
 }
 
 void MainWindow::onNotice(const QString& title, const QString& text, bool warning) {
@@ -809,7 +983,8 @@ void MainWindow::handleAsk(const nlohmann::json& question) {
         while (!asks_.empty()) {
             auto q = std::move(asks_.front());
             asks_.pop_front();
-            if (q.value("kind", std::string{}) == "media") askMedia(q);
+            if (q.value("kind", std::string{}) == "playlist") askPlaylist(q);
+            else if (q.value("kind", std::string{}) == "media") askMedia(q);
             else askFile(q);
         }
         asking_ = false;
@@ -860,6 +1035,15 @@ void MainWindow::askMedia(const nlohmann::json& q) {
     client_.answer(q.value("askId", std::int64_t{0}), a);
 }
 
+void MainWindow::askPlaylist(const nlohmann::json& q) {
+    PlaylistDialog dlg(q, isVisible() ? this : nullptr);
+    dlg.raise();
+    dlg.activateWindow();
+    nlohmann::json a{{"accepted", false}};
+    if (dlg.exec() == QDialog::Accepted) a = {{"accepted", true}, {"selected", dlg.selected()}, {"option", dlg.option()}};
+    client_.answer(q.value("askId", std::int64_t{0}), a);
+}
+
 void MainWindow::showAddDialog(const DownloadRequest& prefill) {
     AddDownloadDialog dlg(settings_, prefill, this);
     dlg.setRecentFolders(recentFolders());
@@ -880,7 +1064,27 @@ void MainWindow::syncSmartUi() {
 }
 
 void MainWindow::pauseDownload(DownloadId id) { client_.pause(id); }
-void MainWindow::resumeDownload(DownloadId id) { client_.resume(id); }
+void MainWindow::resumeDownload(DownloadId id) {
+    const auto it = client_.rows().find(id);
+    if (it != client_.rows().end() && it->second.info.state == State::Failed) {
+        const DownloadInfo& i = it->second.info;
+        if (i.dead) {  // nothing here can bring it back: say why instead of failing again
+            QMessageBox::information(this, tr("This download can't continue"), QString::fromStdString(i.error));
+            return;
+        }
+        if (i.restartable) {  // the partial data is unusable: only a fresh start helps, and it throws that data away
+            QMessageBox box(QMessageBox::Question, tr("Start over?"), QString::fromStdString(i.error), QMessageBox::NoButton, this);
+            box.setInformativeText(tr("Restarting deletes what was downloaded so far, including its temporary files, and "
+                                      "downloads it again from the beginning."));
+            auto* yes = box.addButton(tr("Restart from scratch"), QMessageBox::AcceptRole);
+            box.addButton(tr("Cancel"), QMessageBox::RejectRole);
+            box.exec();
+            if (box.clickedButton() == yes) client_.restart(id);
+            return;
+        }
+    }
+    client_.resume(id);
+}
 
 QList<DownloadId> MainWindow::selectedIds() const {
     QList<DownloadId> ids;
@@ -907,6 +1111,7 @@ void MainWindow::openProgress(DownloadId id) {
     }
     auto* dlg = new ProgressDialog(id, this);
     connect(dlg, &ProgressDialog::pauseRequested, this, [this](DownloadId i) { pauseDownload(i); });
+    connect(dlg, &ProgressDialog::showFolderRequested, this, [this](DownloadId i) { client_.send({{"type", "open"}, {"id", i}, {"folder", true}}); });
     connect(dlg, &ProgressDialog::resumeRequested, this, [this](DownloadId i) { resumeDownload(i); });
     connect(dlg, &QObject::destroyed, this, [this] { watchOpenDialogs(); });
     progress_[id] = dlg;
@@ -948,8 +1153,7 @@ void MainWindow::contextMenu(const QPoint& pos) {
         m.addAction(tr("Open"), this, [path] { QDesktopServices::openUrl(QUrl::fromLocalFile(path)); });
     }
     if (!path.isEmpty())
-        m.addAction(tr("Open folder"), this,
-                    [path] { QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath())); });
+        m.addAction(tr("Show in folder"), this, [this, id] { client_.send({{"type", "open"}, {"id", id}, {"folder", true}}); });
     if (!done) {
         m.addAction(tr("Resume"), this, [this] { for (auto i : selectedIds()) resumeDownload(i); });
         m.addAction(tr("Stop"), this, [this] { for (auto i : selectedIds()) pauseDownload(i); });
@@ -964,11 +1168,29 @@ void MainWindow::contextMenu(const QPoint& pos) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {
-    QSettings(QStringLiteral("fdl"), QStringLiteral("fdl")).setValue(QStringLiteral("window/geometry"), saveGeometry());
+    // A window the person sized stays that size; one left maximized (or never touched) opens
+    // maximized next time.
+    {
+        QSettings st(QStringLiteral("fdl"), QStringLiteral("fdl"));
+        if (!isVisible()) {  // never shown (tray helper): nothing to learn
+        } else if (isMaximized() || isFullScreen()) st.remove(QStringLiteral("window/geometry"));
+        else st.setValue(QStringLiteral("window/geometry"), saveGeometry());
+    }
     // The window is only a view: closing it leaves the downloads running in the daemon.
     e->accept();
     quitting_ = true;
     qApp->quit();
+}
+
+// The engine leaves when it is idle and nobody is looking: it must know when somebody is.
+void MainWindow::showEvent(QShowEvent* e) {
+    QMainWindow::showEvent(e);
+    client_.sendPresence(true);
+}
+
+void MainWindow::hideEvent(QHideEvent* e) {
+    QMainWindow::hideEvent(e);
+    if (!isMinimized()) client_.sendPresence(false);  // minimized is still open
 }
 
 void MainWindow::quit() {

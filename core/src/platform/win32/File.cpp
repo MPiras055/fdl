@@ -20,6 +20,9 @@ bool File::open(const std::filesystem::path& p, std::string* err) {
     return true;
 }
 
+// Windows does not let an open file be deleted, so there is nothing to recover.
+bool File::saveCopy(const std::filesystem::path&) { return false; }
+
 bool File::isOpen() const { return h_ != -1; }
 
 bool File::writeAt(std::int64_t offset, const void* data, std::size_t len) {

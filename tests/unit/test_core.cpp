@@ -1,5 +1,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include "fdl/model/ErrorText.hpp"
+#include "fdl/engine/SlowWatch.hpp"
 
 using Catch::Approx;
 
@@ -12,11 +14,14 @@ using Catch::Approx;
 #include "fdl/net/Hls.hpp"
 #include "fdl/util/Leftovers.hpp"
 #include "fdl/media/Media.hpp"
+#include "fdl/media/MediaLookup.hpp"
 #include "fdl/model/Schedule.hpp"
 #include "fdl/model/Segment.hpp"
 #include "fdl/model/Settings.hpp"
 #include "fdl/storage/Store.hpp"
 #include "fdl/net/Url.hpp"
+#include "fdl/update/Release.hpp"
+#include <openssl/evp.h>
 
 #include <sqlite3.h>
 
@@ -279,6 +284,8 @@ TEST_CASE("Store") {
 
 #include "fdl/engine/ConnectionController.hpp"
 #include "fdl/util/Extract.hpp"
+#include "fdl/engine/RetryPolicy.hpp"
+#include "fdl/util/RateEstimator.hpp"
 #include "fdl/util/SpeedMeter.hpp"
 
 TEST_CASE("SpeedMeter averages over its window and resets on a drop") {
@@ -307,6 +314,54 @@ TEST_CASE("SpeedMeter stays accurate when sampled far more often than it keeps p
         m.sample(total, t0 + std::chrono::milliseconds(ms));
     }
     CHECK(m.bytesPerSecond() == Approx(4000).margin(200));
+}
+
+TEST_CASE("A stalled connection counts as push-back, a missing file does not") {
+    CHECK(classifyFailure(0, CURLE_OPERATION_TIMEDOUT) == Failure::Pushback);
+    CHECK(classifyFailure(503, CURLE_HTTP_RETURNED_ERROR) == Failure::Pushback);
+    CHECK(classifyFailure(404, CURLE_HTTP_RETURNED_ERROR) == Failure::Fatal);
+    CHECK(classifyFailure(500, CURLE_HTTP_RETURNED_ERROR) == Failure::Transient);
+}
+
+TEST_CASE("RateEstimator keeps the shown rate steady and the ETA counting down") {
+    using namespace std::chrono_literals;
+    RateEstimator r;
+    auto t0 = RateEstimator::Clock::time_point{} + 100s;
+    std::int64_t total = 0;
+    // A steady 10 MB/s with bursty reports (alternately 6 and 14 MB/s): the shown rate stays near 10.
+    double lo = 1e18, hi = 0;
+    for (int k = 0; k <= 80; ++k) {
+        total += (k % 2 ? 6'000'000 : 14'000'000) / 4;  // every 250 ms
+        r.sample(total, t0 + k * 250ms);
+        if (k > 40) {
+            lo = std::min(lo, r.bytesPerSecond());
+            hi = std::max(hi, r.bytesPerSecond());
+        }
+    }
+    CHECK(r.bytesPerSecond() == Approx(10e6).margin(0.6e6));
+    CHECK(hi - lo < 1.0e6);  // the shown number moves by less than 1 MB/s while the input swings by 8
+
+    // ETA: counts down second by second without jumping.
+    auto now = t0 + 20s;
+    double e0 = r.eta(500'000'000, now);
+    CHECK(e0 == Approx(50).margin(4));
+    double e1 = r.eta(490'000'000, now + 1s);  // one second later, 10 MB less: 49 s
+    CHECK(e1 == Approx(e0 - 1).margin(0.5));
+    // A small wobble in the estimate does not move it: remaining says 47 s, shown stays ~48.
+    double e2 = r.eta(470'000'000, now + 2s);
+    CHECK(e2 == Approx(e1 - 1).margin(0.6));
+
+    // A real change (the download slows to a quarter) is followed, but gradually.
+    for (int k = 81; k <= 200; ++k) {
+        total += 625'000;  // 2.5 MB/s
+        r.sample(total, t0 + k * 250ms);
+    }
+    CHECK(r.bytesPerSecond() == Approx(2.5e6).margin(0.4e6));
+
+    // A restart (the counter goes down) forgets everything.
+    r.sample(0, t0 + 300s);
+    CHECK(r.bytesPerSecond() == 0);
+    CHECK(r.eta(1000, t0 + 300s) < 0);
 }
 
 TEST_CASE("ConnectionController: slow start, plateau, push-back") {
@@ -347,6 +402,45 @@ TEST_CASE("ConnectionController without plateau back-off: flat throughput keeps 
     CHECK(c.target() < 8);
     for (double t = 44; t < 70; t += 2) c.update(1000, 0, c.target(), t);
     CHECK(c.target() == 8);  // ... and it regrows
+}
+
+TEST_CASE("playlists: which addresses are lists, and how their entries are read") {
+    CHECK(isPlaylistUrl("https://www.youtube.com/playlist?list=PL123"));
+    CHECK_FALSE(isPlaylistUrl("https://www.youtube.com/watch?v=abc&list=PL123"));  // the video that was clicked
+    CHECK_FALSE(isPlaylistUrl("https://example.com/playlist?list=1"));
+    std::string error;
+    auto list = parsePlaylistJson(R"({"_type":"playlist","title":"T","entries":[
+        {"id":"a","title":"One","duration":61,"thumbnails":[{"url":"http://t/1.jpg"}]},
+        {"id":"b","title":"[Private video]"}]})", &error);
+    REQUIRE(list);
+    CHECK(list->title == "T");
+    REQUIRE(list->entries.size() == 2);
+    CHECK(list->entries[0].url == "https://www.youtube.com/watch?v=a");
+    CHECK(list->entries[0].thumbnail == "http://t/1.jpg");
+    CHECK(list->entries[0].available);
+    CHECK_FALSE(list->entries[1].available);
+    CHECK_FALSE(parsePlaylistJson(R"({"id":"x","title":"a video"})", &error));
+}
+
+TEST_CASE("ConnectionController probes above the setting only while throughput follows") {
+    ConnectionController c(8, 8, false, 16);  // many small requests: latency-bound at first
+    REQUIRE(c.target() == 8);
+    double speed = 100;
+    for (int i = 0; i < 3; ++i) {  // each step up pays off
+        c.update(speed, 0, c.target(), 2.0 * i);
+        speed *= 1.2;
+    }
+    CHECK(c.target() > 8);
+    int high = c.target();  // NOLINT
+    int above = 0;  // the link is full: probes are tried, found useless, and spaced further apart
+    for (int i = 0; i < 40; ++i) {
+        c.update(speed, 0, c.target(), 10.0 + 2 * i);
+        above += c.target() > high;
+    }
+    CHECK(above < 12);
+    c.update(speed, 1, c.target(), 40.0);  // push-back ends probing for good
+    for (int i = 0; i < 40; ++i) c.update(speed, 0, c.target(), 42.0 + 2 * i);
+    CHECK(c.target() <= 8);
 }
 
 TEST_CASE("ConnectionController with initial == max is fixed") {
@@ -1009,4 +1103,131 @@ TEST_CASE("Habits: ask first, then repeat what the user chose") {
     d.dir = "/other";
     again.record("file:dl.example.com|zip", d);
     CHECK(again.judge({"file:dl.example.com|zip", keys[0]}).choice.dir == "/other");
+}
+
+TEST_CASE("failures are explained, and say what a retry can do", "[errors]") {
+    auto rename = fdl::explainError("cannot rename: No such file or directory");
+    CHECK(rename.restart);
+    CHECK_FALSE(rename.dead);
+    CHECK(rename.text.find("folder") != std::string::npos);
+    CHECK(fdl::explainError("ffmpeg: Invalid data found").restart);
+    auto expired = fdl::explainError("the stream links expired (HTTP 403) and fresh ones could not be fetched (x)");
+    CHECK(expired.dead);
+    CHECK_FALSE(fdl::explainError("HTTP 503").restart);
+    CHECK(fdl::explainError("").text.empty());
+}
+
+// ---- slow connection detection -------------------------------------------------------------
+
+namespace {
+
+// Four connections for 10 s in half-second steps. `burst`: each starts with a fast first
+// megabyte, then 256 KiB/s; otherwise 256 KiB/s from the start. Returns true if a connection was flagged.
+bool slowWatchFlags(bool burst) {
+    using C = fdl::SlowWatch::Clock;
+    fdl::SlowWatch w;
+    const auto t0 = C::now();
+    std::vector<fdl::Request> reqs(4);
+    std::vector<fdl::Request*> active;
+    for (auto& r : reqs) {
+        r.startedAt = r.sampledAt = t0;
+        active.push_back(&r);
+    }
+    std::int64_t bytes = 0;
+    for (int step = 1; step <= 20; ++step) {
+        bytes += burst && step == 1 ? 1 << 20 : 128 * 1024;
+        const auto now = t0 + std::chrono::milliseconds(500 * step);
+        for (auto* r : active) w.sample(*r, bytes, now);
+        if (w.slowest(active, now, [](const fdl::Request&) { return std::int64_t{4} << 20; }, [](const fdl::Request&) { return true; }))
+            return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("slow connection detection is quiet on a flat link and flags a decayed connection", "[slowwatch]") {
+    CHECK_FALSE(slowWatchFlags(false));
+    CHECK(slowWatchFlags(true));
+}
+
+// ---- updates ----------------------------------------------------------------------------------
+
+TEST_CASE("versions order like semver") {
+    using namespace fdl::update;
+    auto v = [](const char* s) { return *parseVersion(s); };
+    CHECK(v("v1.2.3") == v("1.2.3"));
+    CHECK(isNewer(v("1.10.0"), v("1.9.9")));
+    CHECK(isNewer(v("2.0.0"), v("1.99.99")));
+    CHECK_FALSE(isNewer(v("1.2.3"), v("1.2.3")));
+    CHECK(isNewer(v("1.0.0"), v("1.0.0-rc.1")));            // a release outranks its pre-releases
+    CHECK_FALSE(isNewer(v("1.0.0-rc.1"), v("1.0.0")));
+    CHECK(isNewer(v("1.0.0-rc.10"), v("1.0.0-rc.2")));      // numeric identifiers compare as numbers
+    CHECK(isNewer(v("1.0.0-rc.1"), v("1.0.0-beta.9")));
+    CHECK(isNewer(v("1.0.0-beta.1.1"), v("1.0.0-beta.1")));
+    CHECK(v("1.2.3+build5") == v("1.2.3"));
+    for (const char* bad : {"", "1.2", "1.2.x", "v", "1.2.3-", "1..3", "latest", "1.2.3.4"}) CHECK_FALSE(parseVersion(bad));
+}
+
+TEST_CASE("a GitHub release is read, drafts and odd tags are not") {
+    using namespace fdl::update;
+    nlohmann::json j = {{"tag_name", "v0.4.0"}, {"html_url", "https://github.com/o/r/releases/tag/v0.4.0"}, {"body", "notes"},
+                        {"prerelease", false}, {"draft", false},
+                        {"assets", {{{"name", "fdl-0.4.0-windows-x64-setup.exe"}, {"browser_download_url", "https://x/y.exe"}, {"size", 5}},
+                                    {{"name", "fdl-0.4.0-linux-x86_64.tar.gz"}, {"browser_download_url", "https://x/y.tgz"}, {"size", 6}},
+                                    {{"name", "evil"}, {"browser_download_url", "http://x/plain"}, {"size", 1}},
+                                    {{"name", "SHA256SUMS"}, {"browser_download_url", "https://x/sums"}, {"size", 1}}}}};
+    auto r = parseRelease(j);
+    REQUIRE(r);
+    CHECK(r->version == *parseVersion("0.4.0"));
+    CHECK(r->assets.size() == 3);  // the plain-http asset is ignored
+    REQUIRE(installerFor(*r, "windows-x64"));
+    CHECK(installerFor(*r, "windows-x64")->url == "https://x/y.exe");
+    CHECK(installerFor(*r, "linux-x86_64")->name == "fdl-0.4.0-linux-x86_64.tar.gz");
+    CHECK_FALSE(installerFor(*r, "linux-arm64"));
+    CHECK_FALSE(installerFor(*r, "macos-arm64"));
+    j["draft"] = true;
+    CHECK_FALSE(parseRelease(j));
+    j["draft"] = false;
+    j["tag_name"] = "nightly";
+    CHECK_FALSE(parseRelease(j));
+}
+
+TEST_CASE("SHA256SUMS lookup and Ed25519 signatures") {
+    using namespace fdl::update;
+    const std::string hexA(64, 'a'), hexB = std::string(63, 'b') + "C";
+    std::string sums = hexA + "  fdl-1.tar.gz\r\n" + hexB + " *fdl-1-setup.exe\nnot a line\n";
+    CHECK(checksumFor(sums, "fdl-1.tar.gz") == hexA);
+    CHECK(checksumFor(sums, "fdl-1-setup.exe") == std::string(63, 'b') + "c");  // lowercased, "*name" binary marker accepted
+    CHECK_FALSE(checksumFor(sums, "fdl-2.tar.gz"));
+    CHECK_FALSE(checksumFor(sums, "tar.gz"));  // a name is matched whole, not as a suffix
+
+    EVP_PKEY* key = nullptr;
+    EVP_PKEY_CTX* kc = EVP_PKEY_CTX_new_id(EVP_PKEY_ED25519, nullptr);
+    REQUIRE(kc);
+    REQUIRE(EVP_PKEY_keygen_init(kc) == 1);
+    REQUIRE(EVP_PKEY_keygen(kc, &key) == 1);
+    unsigned char pub[32];
+    std::size_t publen = sizeof pub;
+    REQUIRE(EVP_PKEY_get_raw_public_key(key, pub, &publen) == 1);
+    std::string pubHex;
+    for (unsigned char c : pub) pubHex += "0123456789abcdef"[c >> 4], pubHex += "0123456789abcdef"[c & 15];
+    unsigned char sig[64];
+    std::size_t siglen = sizeof sig;
+    EVP_MD_CTX* md = EVP_MD_CTX_new();
+    REQUIRE(EVP_DigestSignInit(md, nullptr, nullptr, nullptr, key) == 1);
+    REQUIRE(EVP_DigestSign(md, sig, &siglen, reinterpret_cast<const unsigned char*>(sums.data()), sums.size()) == 1);
+    EVP_MD_CTX_free(md);
+    EVP_PKEY_free(key);
+    EVP_PKEY_CTX_free(kc);
+    std::string signature(reinterpret_cast<char*>(sig), siglen);
+
+    CHECK(verifySignature(sums, signature, pubHex));
+    CHECK_FALSE(verifySignature(sums + " ", signature, pubHex));          // the text was changed
+    std::string bad = signature;
+    bad[5] = static_cast<char>(bad[5] ^ 1);
+    CHECK_FALSE(verifySignature(sums, bad, pubHex));                      // the signature was changed
+    CHECK_FALSE(verifySignature(sums, signature, std::string(64, '0')));  // another key
+    CHECK_FALSE(verifySignature(sums, signature.substr(1), pubHex));      // wrong lengths and nonsense
+    CHECK_FALSE(verifySignature(sums, signature, "zz"));
 }

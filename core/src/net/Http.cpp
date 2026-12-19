@@ -15,10 +15,10 @@ curl_slist* applyCommonOptions(CURL* h, const DownloadRequest& req, const std::s
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(h, CURLOPT_MAXREDIRS, 20L);
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 30L);
+    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 20L);
     // Abort connections that stall (< 1 byte/s for 60 s); the engine retries them.
     curl_easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, 1L);
-    curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, 60L);
+    curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, 30L);  // a stalled connection is noticed after 30 s, not a minute
     curl_easy_setopt(h, CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, nullptr);  // byte ranges must address raw bytes
     curl_easy_setopt(h, CURLOPT_TCP_KEEPALIVE, 1L);

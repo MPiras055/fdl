@@ -81,7 +81,24 @@ def main():
         procs.append(server)
         port = int(server.stdout.readline())
         url = f"http://127.0.0.1:{port}/file.bin"
-        env = dict(os.environ, XDG_CONFIG_HOME=cfg, USER=USER, FDL_GUI="/bin/true")  # no window gets launched
+        # A stand-in yt-dlp that lists a playlist (one private video) and fails every single video.
+        bindir = os.path.join(tmp, "bin")
+        os.makedirs(bindir)
+        with open(os.path.join(bindir, "yt-dlp"), "w") as f:
+            f.write("""#!/usr/bin/env python3
+import json, sys
+if "--flat-playlist" in sys.argv:
+    print(json.dumps({"_type": "playlist", "title": "Test list", "entries": [
+        {"id": "aaa", "title": "First", "url": "https://www.youtube.com/watch?v=aaa", "duration": 60},
+        {"id": "bbb", "title": "[Private video]", "url": "https://www.youtube.com/watch?v=bbb"},
+        {"id": "ccc", "title": "Third", "url": "https://www.youtube.com/watch?v=ccc", "duration": 90}]}))
+    sys.exit(0)
+print("ERROR: [youtube] this stand-in cannot extract videos", file=sys.stderr)
+sys.exit(1)
+""")
+        os.chmod(os.path.join(bindir, "yt-dlp"), 0o755)
+        env = dict(os.environ, XDG_CONFIG_HOME=cfg, USER=USER, FDL_GUI="/bin/true",  # no window gets launched
+                   PATH=bindir + os.pathsep + os.environ["PATH"])
         import sqlite3
         with sqlite3.connect(os.path.join(cfg, "fdl", "fdl.db")) as c:
             c.execute("create table settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -132,7 +149,7 @@ def main():
                 # The browser panel's view of it, and pause/resume from there.
                 st = host.call({"type": "status"})
                 print("status:", st and [(x["name"], x["state"]) for x in st["downloads"]])
-                if not st or not st["ok"] or not st["downloads"] or st["downloads"][0]["id"] != rid:
+                if not st or not st["ok"] or not st["downloads"] or st["downloads"][0]["id"] != rid or st["downloads"][0].get("kind") != "file" or "thumb" not in st["downloads"][0]:
                     failures.append(f"status: {st}")
                 host.call({"type": "pause", "ids": [rid]})
                 paused = win.wait(lambda m: m.get("event") == "row" and m["row"]["info"]["state"] == "paused", 10)
@@ -188,6 +205,40 @@ def main():
         gone = win.wait(lambda m: m.get("event") == "removed", 10)
         if row and not gone:
             failures.append("remove from the panel was not announced")
+
+        # 3b) A playlist: the window gets the list (private entry marked), and each picked video
+        # becomes a download of its own: one failing doesn't touch the other.
+        host.call({"type": "add", "handler": "media", "url": "https://www.youtube.com/playlist?list=PLtest", "format": "auto"})
+        q = win.wait(lambda m: m.get("event") == "ask" and m.get("kind") == "playlist", 30)
+        print("playlist ask:", q and [(e["title"], e["available"]) for e in q["entries"]])
+        if not q or [e["available"] for e in q["entries"]] != [True, False, True]:
+            failures.append(f"playlist question: {q}")
+        else:
+            win.send({"type": "answer", "askId": q["askId"], "answer": {"accepted": True, "selected": [0, 1, 2], "option": "v720-mp4"}})
+            deadline = time.time() + 30
+            names = set()
+            while time.time() < deadline and len(names) < 2:
+                st = host.call({"type": "status"})
+                names = {x["id"] for x in st["downloads"] if x["state"] == "failed"}
+                time.sleep(0.5)
+            if len(names) != 2:  # the private one is skipped; the other two fail on their own
+                failures.append(f"playlist items not queued separately: {names}")
+
+        # 3c) A magnet link arriving as an ordinary "add" becomes a torrent (and a broken one fails
+        # with a message instead of hanging). Skipped by a build without BitTorrent support.
+        r = host.call({"type": "add", "url": "magnet:?xt=urn:btih:nonsense", "source": "browser"})
+        if r and r.get("ok"):
+            deadline = time.time() + 20
+            tor = None
+            while time.time() < deadline and not tor:
+                st = host.call({"type": "status"})
+                tor = next((x for x in st["downloads"] if x.get("state") == "failed" and "magnet" in x.get("error", "").lower()), None)
+                time.sleep(0.5)
+            print("magnet:", tor and tor["error"])
+            if not tor:
+                failures.append("a bad magnet link did not fail with a message")
+        else:
+            print("magnet: no BitTorrent support in this build:", r)
 
         # 4) A second daemon does nothing; the first keeps working.
         extra = subprocess.run([daemon], env=env, timeout=10, capture_output=True)

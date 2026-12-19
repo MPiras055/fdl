@@ -23,7 +23,10 @@ void Task::resetControl(bool adaptive) {
     // most of a short download, so they begin at the maximum and only back off on push-back.
     bool hls = transfer && std::holds_alternative<HlsTransfer>(*transfer);
     int start = adaptive && !hls ? std::min(8, maxConns) : maxConns;
-    ctl = ConnectionController(maxConns, start, !hls);
+    // ...and, when latency (not the link) is what limits them, may probe up to twice the
+    // setting: each request pays its server's time to first byte, so more in flight help.
+    int ceiling = hls && adaptive ? std::min(32, maxConns * 2) : maxConns;
+    ctl = ConnectionController(maxConns, start, !hls, ceiling);
     ctlStart = lastControl = Clock::now();
     ctlBytes = visit([](const auto& t) { return t.downloaded(); });
     ctlErrors = 0;

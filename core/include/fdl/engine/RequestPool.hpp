@@ -6,6 +6,7 @@
 // task's transfer receives the data (onData) and the outcome (onDone). The pool keeps
 // finished easy handles for reuse, enforces the speed limit before data reaches a transfer,
 // and remembers requests paused for tokens or for the disk.
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -27,8 +28,23 @@ struct Request {
     curl_slist* headers = nullptr;
     bool statusChecked = false;   // the owner looked at the status of the first data
     bool rangeRejected = false;   // ... and found the server ignored the byte range
+    bool statsCollected = false;
     std::int64_t requestEnd = -1; // last byte asked for, -1 = to the end
+    std::int64_t contentLength = -1;  // what the server announced for the body, -1 = unknown
     std::string body;             // for owners that collect whole bodies (HLS fragments)
+    // HLS fragments fetched in pieces (see HlsTransfer): a piece's request carries where it starts in
+    // the fragment, and the first piece stops itself at bodyLimit bytes (limitReached).
+    bool inSplit = false;
+    std::int64_t partStart = 0;
+    std::int64_t bodyLimit = -1;
+    bool limitReached = false;
+    // How fast this request is going now (smoothed over the last seconds), for spotting stragglers.
+    std::chrono::steady_clock::time_point startedAt{}, sampledAt{};
+    std::int64_t sampledBytes = 0;
+    double rate = 0;              // smoothed
+    double lastInst = 0;          // over the last half second
+    int slowStreak = 0;           // consecutive half-second windows far below what a fresh connection does
+    bool rateKnown = false;
     char error[CURL_ERROR_SIZE] = {};
 
     long responseCode() const;
@@ -69,6 +85,7 @@ public:
     void drainFinished(const std::function<void(Request*, CURLcode)>& f);
 
 private:
+    void collectStats(Request& r);
     static std::size_t onWrite(char* data, std::size_t size, std::size_t n, void* user);
 
     static constexpr std::size_t kMaxIdle = 64;

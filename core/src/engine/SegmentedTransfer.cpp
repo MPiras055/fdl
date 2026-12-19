@@ -173,6 +173,11 @@ bool SegmentedTransfer::startRequest(std::size_t i) {
     } else {
         table_.rewind(i);  // no ranges: always from the start
     }
+    r->sampledBytes = table_.pos(i);
+    if (conns_[i].fresh) {
+        curl_easy_setopt(r->handle, CURLOPT_FRESH_CONNECT, 1L);  // a slow connection was dropped: not that one again
+        conns_[i].fresh = false;
+    }
     conns_[i].req = r;
     if (pool().start(r)) return true;
     conns_[i].req = nullptr;
@@ -248,7 +253,27 @@ void SegmentedTransfer::onDone(Request& r, CURLcode rc) {
 }
 
 void SegmentedTransfer::sample(Clock::time_point now) {
-    for (std::size_t k = 0; k < conns_.size(); ++k) conns_[k].meter.sample(table_.pos(k), now);
+    std::vector<Request*> running;
+    for (std::size_t k = 0; k < conns_.size(); ++k) {
+        conns_[k].meter.sample(table_.pos(k), now);
+        if (conns_[k].req) {
+            slow_.sample(*conns_[k].req, table_.pos(k), now);
+            running.push_back(conns_[k].req);
+        }
+    }
+    if (!info_.resumable || info_.size <= 0 || task_.state != State::Downloading) return;
+    // A connection that has become far slower than a fresh one (a server that is fast for the
+    // first megabytes only) is dropped; fill() continues its segment on a new connection.
+    Request* slow = slow_.slowest(
+        running, now, [&](const Request& q) { return table_.end(q.slot) >= 0 ? table_.remaining(q.slot) : -1; },
+        [&](const Request& q) { return table_.end(q.slot) >= 0; });
+    if (!slow) return;
+    const std::size_t i = slow->slot;
+    pool().release(slow);
+    conns_[i].req = nullptr;
+    conns_[i].fresh = true;
+    conns_[i].meter.reset();
+    ++replaced_;
 }
 
 void SegmentedTransfer::resetMeters() {
@@ -289,6 +314,7 @@ void SegmentedTransfer::describe(DownloadInfo& i) const {
     bool parallel = info_.resumable && info_.size > 0;
     i.maxConnections = parallel ? task_.maxConns : 1;
     i.targetConnections = parallel ? task_.allowedConnections() : 1;
+    if (replaced_ >= 3) i.note = "The server slows its connections down: fdl keeps replacing the slow ones";
     table_.snapshot(i.segments);
     i.conns.resize(conns_.size());
     for (std::size_t k = 0; k < conns_.size(); ++k) {

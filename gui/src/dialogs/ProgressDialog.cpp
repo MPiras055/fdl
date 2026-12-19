@@ -251,10 +251,10 @@ ProgressDialog::ProgressDialog(DownloadId id, QWidget* parent) : QDialog(parent)
         });
     });
     connect(openFolder_, &QPushButton::clicked, this, [this] {
-        QString dir = !last_.extract.destDir.empty() && last_.state == State::Completed
-                          ? QString::fromStdString(last_.extract.destDir)
-                          : QFileInfo(QString::fromStdString(last_.path)).absolutePath();
-        QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+        if (!last_.extract.destDir.empty() && last_.state == State::Completed)
+            QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(last_.extract.destDir)));
+        else
+            emit showFolderRequested(id_);  // the file manager with the file selected
     });
 
     auto* lay = new QVBoxLayout(this);

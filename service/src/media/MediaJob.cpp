@@ -1,5 +1,8 @@
 #include "fdl/service/media/MediaJob.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 #include <QFile>
 #include <QSaveFile>
 #include <QPointer>
@@ -72,6 +75,7 @@ MediaJob::MediaJob(DownloadRequest req, Engine& engine, MediaResolver& resolver,
             for (const auto& l : *s)
                 if (l.is_string() && subs_.size() + 2 < std::size_t(kMaxParts)) subs_.push_back(l.get<std::string>());
         if (auto c = j.find("cookies"); c != j.end() && c->is_array()) cookiesJson_ = c->dump();
+        pageUrl_ = j.value("pageUrl", std::string{});
     } catch (...) {
         option_ = "best";
     }
@@ -107,6 +111,7 @@ bool MediaJob::running() const {
 }
 
 void MediaJob::start() {
+    rate_.reset();
     paused_ = false;
     error_.clear();
     if (fallback_) return fallback_->start();
@@ -124,12 +129,15 @@ void MediaJob::start() {
     resolve(false);
 }
 
-void MediaJob::resolve(bool fresh) {
+// `fromPage`: ask for the links through the page the video was found on (its address and the
+// browser's session were saved with the download), not through the address that has expired.
+void MediaJob::resolve(bool fresh, bool fromPage) {
     phase_ = Phase::Resolving;
     publish();
     QPointer<MediaJob> self(this);
+    const std::string& target = fromPage ? pageUrl_ : req_.url;
     resolver_.resolve(
-        QString::fromStdString(req_.url), {req_.referrer, req_.userAgent, cookiesJson_},
+        QString::fromStdString(target), {fromPage ? pageUrl_ : req_.referrer, req_.userAgent, cookiesJson_},
         [self](const std::optional<MediaInfo>& info, const QString& err) {
             if (self) self->onResolved(info, err);
         },
@@ -143,14 +151,22 @@ void MediaJob::onResolved(const std::optional<MediaInfo>& info, const QString& e
         return publish();
     }
     if (!info) {
+        // The saved address is dead: the page it was found on may still give fresh links.
+        if (!refreshCause_.empty() && !triedPage_ && !pageUrl_.empty() && pageUrl_ != req_.url) {
+            triedPage_ = true;
+            refreshing_ = true;
+            return resolve(true, true);
+        }
         if (refreshCause_.empty()) return fail(error);
         // Some sites hand out links that die after a few hours; only the page in
         // the browser can make new ones. Re-adding the video from there continues this job.
-        return fail(tr("the stream links expired (%1) and fresh ones could not be fetched (%2). Open the video page "
+        return fail(tr("the stream links expired (%1) and fresh ones could not be fetched (%2)%3. Open the video page "
                        "in the browser again and download it once more: fdl continues where it stopped.")
-                        .arg(QString::fromStdString(refreshCause_), error));
+                        .arg(QString::fromStdString(refreshCause_), error,
+                             pageUrl_.empty() || pageUrl_ == req_.url ? QString() : tr(", also not from its page")));
     }
     refreshCause_.clear();
+    triedPage_ = false;
     media_ = *info;
     if (title_.empty()) title_ = media_.title;
 
@@ -263,7 +279,7 @@ void MediaJob::addParts() {
         r.headers = p.fmt.headers;
         r.cookies = p.fmt.cookies;
         r.proxy = req_.proxy;
-        r.connections = req_.connections;
+        r.connections = connectionsFor(p);
         // Not the raw id: for generic pages it carries the access token, which changes when
         // the links are renewed, and resume must still find the parts.
         r.resumeKey = "media:" + media_.extractor + ":" + stableMediaId(media_.id) + ":" + p.fmt.id;
@@ -298,8 +314,15 @@ void MediaJob::onPartEvent(const DownloadInfo& i) {
         it->done = true;
     }
     if (i.state == State::Failed) {
+        // The cap is for refreshes that bring nothing: a long download may need new links every few
+        // minutes, as long as each set of links got somewhere.
+        std::int64_t got = 0;
+        for (const auto& p : parts_) got += p.done ? std::max<std::int64_t>(partSize(p), 0) : p.info.downloaded;
+        if (got > refreshedAt_ + (2 << 20)) refreshes_ = 0;
         if (looksExpired(i.error) && refreshes_ < kMaxRefreshes && !paused_ && !refreshing_) {
             ++refreshes_;
+            refreshedAt_ = got;
+            triedPage_ = false;
             refreshing_ = true;
             refreshCause_ = i.error;
             for (auto& p : parts_)
@@ -425,6 +448,10 @@ void MediaJob::remove(bool deleteFiles) {
     std::error_code ec;
     fs::remove(temp_, ec);
     for (const auto& p : parts_) {
+        // Everything a part leaves behind, also when the engine never got as far as naming it.
+        fs::remove(withSuffix(p.path, ".part"), ec);
+        fs::remove(withSuffix(p.path, ".fdl.json"), ec);
+        fs::remove_all(withSuffix(p.path, ".fdlfrags"), ec);
         if (p.sub || sel_.post != PostProcess::None) fs::remove(p.path, ec);
         if (!p.srt.empty()) fs::remove(p.srt, ec);
     }
@@ -444,7 +471,31 @@ std::int64_t MediaJob::partSize(const Part& p) const {
         auto s = fs::file_size(p.path, ec);
         if (!ec) return static_cast<std::int64_t>(s);
     }
-    return p.fmt.filesize;
+    if (p.fmt.filesize > 0) return p.fmt.filesize;
+    // Streams whose size nobody knows yet (HLS): bitrate x duration, so the job's progress
+    // doesn't sit at 0% until every part has fetched its first fragment.
+    const double kbps = p.fmt.tbr > 0 ? p.fmt.tbr : p.fmt.abr;
+    return kbps > 0 && media_.duration > 0 ? static_cast<std::int64_t>(kbps * 125 * media_.duration) : -1;
+}
+
+// One connection budget per download (the setting, or the request's own), shared by its
+// streams by size: video and audio each opening the full amount doubled the load on one
+// server (32 connections at the default of 16) and made it throttle all of them.
+int MediaJob::connectionsFor(const Part& p) const {
+    const int total = std::clamp(req_.connections > 0 ? req_.connections : settings_.connections, 1, 32);
+    if (p.sub) return 1;
+    double mine = 0, all = 0;
+    int streams = 0;
+    for (const auto& q : parts_) {
+        if (q.sub || q.done) continue;
+        ++streams;
+        const auto size = static_cast<double>(std::max<std::int64_t>(partSize(q), 1));
+        all += size;
+        if (&q == &p) mine = size;
+    }
+    if (streams <= 1 || all <= 0) return total;
+    const int share = static_cast<int>(std::lround(total * mine / all));
+    return std::clamp(share, std::min(2, total), std::max(1, total - 2));
 }
 
 void MediaJob::publish() {
@@ -454,19 +505,26 @@ void MediaJob::publish() {
     i.path = final_.empty() ? std::string{} : final_.string();
     i.fileName = !final_.empty() ? final_.filename().string() : title_;
     i.resumable = true;
+    if (refreshing_) i.note = tr("Getting fresh links (%1 of %2)").arg(refreshes_).arg(kMaxRefreshes).toStdString();
 
     std::int64_t offset = 0;
     bool sizeKnown = !parts_.empty();
+    double waitMs = 0;
     State partsState = State::Paused;
     bool anyDownloading = false, anyProbing = false, anyQueued = false;
     for (const auto& p : parts_) {
         std::int64_t size = partSize(p);
         if (size < 0) sizeKnown = false;
         i.downloaded += p.done ? std::max<std::int64_t>(size, 0) : p.info.downloaded;
-        i.speed += p.done ? 0 : p.info.speed;
         i.activeConnections += p.done ? 0 : p.info.activeConnections;
         i.targetConnections += p.done ? 0 : p.info.targetConnections;
         i.maxConnections += p.info.maxConnections;
+        i.wireBytes += p.info.wireBytes;
+        i.requests += p.info.requests;
+        if (i.note.empty() && !p.done) i.note = p.info.note;
+        i.failedRequests += p.info.failedRequests;
+        i.newConnections += p.info.newConnections;
+        waitMs += p.info.avgWaitMs * p.info.requests;
         // One file map for both streams: the audio part is drawn after the video part.
         if (p.info.segments.empty() && p.done && size > 0) {
             i.segments.push_back({offset, offset + size - 1, size});
@@ -487,7 +545,15 @@ void MediaJob::publish() {
         }
     }
     i.size = sizeKnown ? offset : -1;
-    if (i.size > 0 && i.speed > 1) i.eta = double(i.size - i.downloaded) / i.speed;
+    i.avgWaitMs = i.requests > 0 ? waitMs / i.requests : 0;
+    // The speed and time left shown come from the whole job's byte count, smoothed: the parts'
+    // own rates (video and audio, each a few seconds' average) would add up to a jumpy number.
+    const auto now = std::chrono::steady_clock::now();
+    rate_.sample(i.downloaded, now);
+    if (anyDownloading) {
+        i.speed = rate_.bytesPerSecond();
+        if (i.size > 0) i.eta = rate_.eta(i.size - i.downloaded, now);
+    }
     if (anyDownloading) partsState = State::Downloading;
     else if (anyProbing) partsState = State::Probing;
     else if (anyQueued && !paused_) partsState = State::Queued;

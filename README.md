@@ -10,11 +10,19 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how the code is organized, [ENGINE.md
 for how the download engine works in detail, and
 [ROADMAP.md](ROADMAP.md) for planned features and performance work.
 
+## Install
+
+Download the file for your system from the [latest release](../../releases/latest): the Windows
+setup (`…-windows-x64-setup.exe`) or the Linux tarball (`…-linux-x86_64.tar.gz`, then run its
+`install.sh`). Both install the programs and the dependencies (yt-dlp, ffmpeg, Qt libraries on
+Linux) and connect the browsers. Installed copies update themselves from the releases (Options →
+*Check for updates*). How releases are made and trusted: [docs/RELEASING.md](docs/RELEASING.md).
+
 ## Build
 
 Fedora:
 
-    sudo dnf install cmake ninja-build gcc-c++ libcurl-devel openssl-devel libarchive-devel qt6-qtbase-devel sqlite-devel json-devel catch-devel
+    sudo dnf install cmake ninja-build gcc-c++ libcurl-devel openssl-devel libarchive-devel qt6-qtbase-devel sqlite-devel json-devel catch-devel rb_libtorrent-devel
     cmake -B build -G Ninja
     cmake --build build
     ctest --test-dir build --output-on-failure
@@ -124,6 +132,13 @@ the player fetches and the Referer it sent, and offers that stream first (fallin
 page); your cookies for those sites go to yt-dlp as a temporary 0600 cookies.txt that is
 deleted when yt-dlp exits. DRM-protected players (Encrypted Media Extensions: Netflix,
 Disney+, …) are detected and refused — fdl does not circumvent DRM.
+
+**Torrents.** Magnet links and `.torrent` files (a link, a downloaded file, or a local path) are
+downloaded with libtorrent inside the daemon (`rb_libtorrent-devel`; without it fdl still builds and
+says so when you try). The extension takes over `magnet:` links on pages and `.torrent` downloads,
+`fdl-gui <magnet>` and the Add dialog accept them too, and the desktop entry registers fdl for
+`x-scheme-handler/magnet`. A torrent is a row like any other (queue, pause, remove with files); pausing
+keeps libtorrent's resume data in `<config>/torrents/`, and it stops when complete (no seeding).
 **One click.** The extension never asks for a quality: the in-page button, the popup's big
 "Download video" button and the context menu just send the video, and with **Smart downloads**
 on (the default; the big switch in the app's header, the tray menu and the extension popup)

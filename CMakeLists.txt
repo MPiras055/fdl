@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.24)
-project(fdl VERSION 0.1.0 LANGUAGES CXX)
+# The one place the version lives (release tags are checked against it: see docs/RELEASING.md).
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" FDL_VERSION_STRING LIMIT_COUNT 1)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" FDL_VERSION_NUMERIC "${FDL_VERSION_STRING}")  # "1.2.3-rc.1" -> 1.2.3 (project() takes numbers only)
+if(NOT FDL_VERSION_NUMERIC)
+  message(FATAL_ERROR "VERSION must look like 1.2.3 or 1.2.3-rc.1, not '${FDL_VERSION_STRING}'")
+endif()
+project(fdl VERSION ${FDL_VERSION_NUMERIC} LANGUAGES CXX)
+add_compile_definitions(FDL_VERSION="${FDL_VERSION_STRING}")  # the full string, pre-release suffix included
 
 
 set(CMAKE_CXX_STANDARD 20)

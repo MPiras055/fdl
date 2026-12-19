@@ -23,7 +23,8 @@ struct Settings {
     bool autoExtract = true;             // unpack archives after download
     bool deleteArchiveAfterExtract = false;
     int extractThreads = 0;              // 0 = number of CPU cores
-    int maxConcurrent = 3;               // simultaneously active downloads
+    int maxConcurrent = 3;               // simultaneously active downloads (the queue: the rest wait)
+    int idleQuitMinutes = 10;            // the engine exits after this long with nothing to do (0 = stay); paused work is kept
     std::int64_t speedLimit = 0;         // bytes/s, 0 = unlimited (global)
     std::string proxy;                   // e.g. "http://host:3128", "socks5h://host:1080"
     std::string userAgent = "fdl/0.1";
@@ -31,6 +32,7 @@ struct Settings {
     bool smartDownloads = true;          // downloads sent from the browser start at once (earlier choices, else defaults)
     std::string theme = "system";        // "system" | "light" | "dark"
     std::string accent = "blue";         // "blue" | "violet" | "cyan" | "emerald" | "amber" | "rose" | "graphite"
+    bool checkForUpdates = true;         // look for a newer release now and then (one request a day to GitHub)
     bool monitorClipboard = true;
     std::vector<std::string> clipboardExtensions;
     Schedule schedule;

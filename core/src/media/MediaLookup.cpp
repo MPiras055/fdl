@@ -1,5 +1,6 @@
 #include "fdl/media/MediaLookup.hpp"
 
+#include <mutex>
 #include <sstream>
 
 #include "fdl/engine/WorkerPool.hpp"
@@ -42,6 +43,36 @@ bool looksBlocked(const std::string& error) {
 
 }  // namespace
 
+namespace {
+
+bool isYoutube(const std::string& url) {
+    return url.find("youtube.com/") != std::string::npos || url.find("youtu.be/") != std::string::npos ||
+           url.find("youtube-nocookie.com/") != std::string::npos;
+}
+
+// What YouTube answers when yt-dlp's client emulation is out of date (it changes every few
+// weeks) or the session it was given is stale. A newer yt-dlp is the cure for all of them.
+bool looksOutdated(const std::string& error) {
+    for (const char* needle : {"Precondition check failed", "HTTP Error 400", "Requested format is not available", "nsig", "n challenge",
+                               "Unable to extract", "player response", "Sign in to confirm", "This video is not available"})
+        if (error.find(needle) != std::string::npos) return true;
+    return false;
+}
+
+// `yt-dlp -U`, at most once in six hours per process. True if it ran (whatever it changed).
+bool updateYtdlp(const fs::path& ytdlp, const std::stop_token& stop) {
+    static std::mutex m;
+    static std::chrono::steady_clock::time_point last{};
+    std::lock_guard lock(m);
+    const auto now = std::chrono::steady_clock::now();
+    if (last != std::chrono::steady_clock::time_point{} && now - last < std::chrono::hours(6)) return false;
+    last = now;
+    auto p = platform::runProcess(ytdlp, {"-U"}, std::chrono::seconds(120), stop);
+    return p.started && p.exitCode == 0;
+}
+
+}  // namespace
+
 MediaLookupResult runMediaLookup(const fs::path& ytdlp, const std::string& url, const MediaContext& ctx,
                                  const std::stop_token& stop) {
     if (ytdlp.empty()) return {std::nullopt, "yt-dlp is not installed"};
@@ -52,24 +83,31 @@ MediaLookupResult runMediaLookup(const fs::path& ytdlp, const std::string& url, 
     // Attempt 0 mimics the browser's request (its User-Agent, referrer, cookies). If the
     // site blocks that, retry as a real Chrome (curl_cffi, when yt-dlp has it), then as
     // plain yt-dlp: whichever the site accepts.
-    enum Attempt { AsBrowser, Impersonate, Plain, Count };
+    // YouTube is different: its API clients (web, tv, ios...) each need their own User-Agent,
+    // so one borrowed from the browser makes requests it rejects as malformed (HTTP 400,
+    // "Precondition check failed"). yt-dlp is left alone there; cookies are the only thing
+    // handed over, and if even they are refused, the last attempt goes without them.
+    enum Attempt { AsBrowser, Impersonate, Plain, NoCookies, Count };
+    const bool youtube = isYoutube(url);
     std::string firstError;
     MediaLookupResult last{std::nullopt, {}};
-    for (int attempt = 0; attempt < Count; ++attempt) {
+    bool updated = false, noJsRuntime = false;
+    for (int attempt = youtube ? Plain : AsBrowser; attempt < Count; ++attempt) {
+        if (attempt == NoCookies && (!youtube || cookies.empty())) break;
         // Only the stable core: skip YouTube's per-language auto-translated subtitle lists
         // (hundreds of entries to build and parse), and don't hang on a stalled socket.
         std::vector<std::string> args{"-J",
                                       "--no-playlist",
-                                      "--no-warnings",
                                       "--socket-timeout", "20",
                                       "--extractor-retries", "2",
                                       "--extractor-args", "youtube:skip=translated_subs"};
         if (attempt == Impersonate) args.insert(args.end(), {"--impersonate", "chrome"});
-        if (attempt != Plain && !ctx.referrer.empty()) args.insert(args.end(), {"--referer", ctx.referrer});
-        if (attempt == AsBrowser && !ctx.userAgent.empty()) args.insert(args.end(), {"--user-agent", ctx.userAgent});
-        if (!cookies.empty()) args.insert(args.end(), {"--cookies", cookies.string()});
+        if (!youtube && attempt != Plain && !ctx.referrer.empty()) args.insert(args.end(), {"--referer", ctx.referrer});
+        if (!youtube && attempt == AsBrowser && !ctx.userAgent.empty()) args.insert(args.end(), {"--user-agent", ctx.userAgent});
+        if (!cookies.empty() && attempt != NoCookies) args.insert(args.end(), {"--cookies", cookies.string()});
         args.insert(args.end(), {"--", url});
         auto p = platform::runProcess(ytdlp, args, kTimeout, stop);
+        if (p.err.find("JavaScript runtime") != std::string::npos) noJsRuntime = true;
 
         if (!p.started) {
             // ENOENT for a file that exists: a script whose interpreter is gone (a pipx/venv
@@ -93,13 +131,50 @@ MediaLookupResult runMediaLookup(const fs::path& ytdlp, const std::string& url, 
             break;
         }
         last = {std::nullopt, ytdlpError(p)};
-        if (attempt == AsBrowser) firstError = last.error;
-        if (!looksBlocked(last.error)) break;
+        if (firstError.empty()) firstError = last.error;
+        if (youtube && looksOutdated(last.error) && !updated) {
+            updated = true;  // once per lookup: a newer yt-dlp often fixes it
+            if (updateYtdlp(ytdlp, stop)) {
+                --attempt;  // same attempt again, with the new version
+                continue;
+            }
+        }
+        if (youtube ? !looksOutdated(last.error) : !looksBlocked(last.error)) break;
     }
-    if (!last.info && !firstError.empty() && looksBlocked(last.error)) last.error = firstError;  // the most telling one
+    if (!last.info && !firstError.empty() && (youtube || looksBlocked(last.error))) last.error = firstError;  // the most telling one
+    if (!last.info && youtube && noJsRuntime)
+        last.error += " (yt-dlp has no JavaScript runtime: install deno, or run `yt-dlp --js-runtimes node` once configured)";
     std::error_code ec;
     if (!cookies.empty()) fs::remove(cookies, ec);  // don't leave the session lying around
     return last;
+}
+
+// ---- playlists -------------------------------------------------------------------------------
+
+bool isPlaylistUrl(const std::string& url) {
+    if (!isYoutube(url)) return false;
+    // /playlist?list=... is a list; /watch?v=...&list=... is the one video that was clicked.
+    return url.find("/playlist?") != std::string::npos && url.find("list=") != std::string::npos;
+}
+
+PlaylistResult runPlaylistLookup(const fs::path& ytdlp, const std::string& url, const MediaContext& ctx, const std::stop_token& stop) {
+    if (ytdlp.empty()) return {std::nullopt, "yt-dlp is not installed"};
+    fs::path cookies;
+    if (auto text = netscapeCookies(ctx.cookiesJson); !text.empty())
+        cookies = platform::writePrivateTempFile("fdl-cookies-", ".txt", text);
+    std::vector<std::string> args{"-J", "--flat-playlist", "--socket-timeout", "20", "--extractor-retries", "2"};
+    if (!cookies.empty()) args.insert(args.end(), {"--cookies", cookies.string()});
+    args.insert(args.end(), {"--", url});
+    auto p = platform::runProcess(ytdlp, args, std::chrono::seconds(180), stop);
+    PlaylistResult r;
+    if (!p.started) r.error = "cannot start yt-dlp";
+    else if (p.cancelled) r.error = "cancelled";
+    else if (p.timedOut) r.error = "yt-dlp took too long";
+    else if (p.exitCode != 0) r.error = ytdlpError(p);
+    else r.info = parsePlaylistJson(p.out, &r.error);
+    std::error_code ec;
+    if (!cookies.empty()) fs::remove(cookies, ec);
+    return r;
 }
 
 MediaLookups::MediaLookups(WorkerPool& pool, fs::path ytdlp) : pool_(pool), ytdlp_(std::move(ytdlp)) {}

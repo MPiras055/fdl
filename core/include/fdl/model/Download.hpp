@@ -72,6 +72,8 @@ struct DownloadInfo {
     std::string fileName;
     State state = State::Queued;
     std::string error;
+    bool restartable = false;     // failed: only a fresh start can fix it (the person confirms first)
+    bool dead = false;            // failed for good here (e.g. expired links): no retry
     std::string note;             // non-fatal hint shown next to the status (e.g. why it's slow)
     std::int64_t size = -1;
     std::int64_t downloaded = 0;
@@ -81,6 +83,10 @@ struct DownloadInfo {
     int activeConnections = 0;
     int targetConnections = 0;    // what the adaptive controller currently allows
     int maxConnections = 0;
+    // Where the time goes (summed over the download's requests; see TransferStats).
+    std::int64_t wireBytes = 0;   // received from the network, including what was thrown away
+    int requests = 0, failedRequests = 0, newConnections = 0;
+    double avgWaitMs = 0;         // average time from request to first byte
     std::vector<Segment> segments;
     std::vector<ConnInfo> conns;  // parallel to segments
     ExtractInfo extract;

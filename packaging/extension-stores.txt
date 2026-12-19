@@ -1,0 +1,10 @@
+# Where the browser extension is published. One line per store: "<store> <extension id>".
+#   chrome   Chrome Web Store id  (32 letters; also used for Brave, Vivaldi, Opera, Chromium)
+#   edge     Microsoft Edge Add-ons id
+# With ids here the installers (install.sh, the Windows setup) tell each browser to fetch the
+# extension from its store (the browser then asks the person to enable it), and the native
+# host accepts those ids. Without them, the extension has to be loaded by hand: see
+# docs/RELEASING.md. Firefox has no entry: its signed .xpi is attached to every release.
+#
+# chrome abcdefghijklmnopabcdefghijklmnop
+# edge   abcdefghijklmnopabcdefghijklmnop

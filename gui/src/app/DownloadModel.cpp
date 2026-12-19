@@ -12,6 +12,7 @@
 #include <QToolTip>
 
 #include "fdl/gui/app/Format.hpp"
+#include "fdl/gui/ui/FileBadge.hpp"
 #include "fdl/gui/ui/Icons.hpp"
 #include "fdl/gui/ui/Theme.hpp"
 
@@ -198,27 +199,6 @@ QColor stateColor(State s, const QPalette&) {
     }
 }
 
-// What kind of file it is, for the badge: its extension in the colour of its kind.
-struct Kind {
-    QString label;
-    QColor color;
-};
-Kind kindOf(const QString& name) {
-    QString ext = QFileInfo(name).suffix().toLower();
-    auto in = [&](std::initializer_list<const char*> l) {
-        for (auto* e : l)
-            if (ext == QLatin1String(e)) return true;
-        return false;
-    };
-    QColor c;
-    if (in({"mp4", "mkv", "webm", "avi", "mov", "m4v", "flv", "wmv", "ts", "mpg", "mpeg"})) c = QColor("#8b5cf6");
-    else if (in({"mp3", "m4a", "flac", "ogg", "opus", "wav", "aac", "wma"})) c = QColor("#ec4899");
-    else if (in({"zip", "rar", "7z", "tar", "gz", "xz", "bz2", "zst", "iso", "tgz"})) c = QColor("#f59e0b");
-    else if (in({"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "txt", "epub"})) c = QColor("#3b82f6");
-    else if (in({"exe", "msi", "dmg", "pkg", "deb", "rpm", "appimage", "apk", "sh", "flatpakref"})) c = QColor("#10b981");
-    else c = QColor("#64748b");
-    return {ext.isEmpty() ? QStringLiteral("FILE") : ext.left(4).toUpper(), c};
-}
 }  // namespace
 
 void DownloadDelegate::paint(QPainter* p, const QStyleOptionViewItem& opt, const QModelIndex& idx) const {
@@ -246,19 +226,8 @@ void DownloadDelegate::paint(QPainter* p, const QStyleOptionViewItem& opt, const
 
     // badge: the file's kind (extension, in the colour of its kind), with a dot for the state
     QColor accent = stateColor(state, pal);
-    Kind kind = kindOf(idx.data(Qt::DisplayRole).toString());
     QRectF badge(card.left() + 16, card.center().y() - 20, 42, 40);
-    QColor soft = kind.color;
-    soft.setAlpha(state == State::Completed || state == State::Downloading ? 60 : 36);
-    p->setPen(Qt::NoPen);
-    p->setBrush(soft);
-    p->drawRoundedRect(badge, 10, 10);
-    p->setPen(kind.color);
-    QFont gf = opt.font;
-    gf.setBold(true);
-    gf.setPointSizeF(opt.font.pointSizeF() * (kind.label.size() > 3 ? 0.72 : 0.82));
-    p->setFont(gf);
-    p->drawText(badge, Qt::AlignCenter, kind.label);
+    drawFileBadge(p, badge, idx.data(Qt::DisplayRole).toString(), state == State::Completed || state == State::Downloading);
     QRectF dot(badge.right() - 9, badge.bottom() - 9, 14, 14);
     p->setPen(QPen(bg, 2));
     p->setBrush(accent);

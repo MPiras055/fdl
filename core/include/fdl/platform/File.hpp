@@ -24,6 +24,9 @@ public:
     // than mid-download. Falls back to resize() where the filesystem can't reserve space.
     bool preallocate(std::int64_t size, std::string* err = nullptr);
     std::int64_t size() const;
+    // Copies what the open file holds to `dest`. For when its name was deleted under it: the data
+    // is still reachable through the handle (POSIX), so a long download need not be lost.
+    bool saveCopy(const std::filesystem::path& dest);
     void close();
 
 private:

@@ -41,6 +41,30 @@ std::int64_t File::size() const {
     return ::fstat(fd(h_), &st) == 0 ? static_cast<std::int64_t>(st.st_size) : -1;
 }
 
+bool File::saveCopy(const std::filesystem::path& dest) {
+    int out = ::open(dest.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (out < 0) return false;
+    char buf[1 << 16];
+    off_t at = 0;
+    bool ok = true;
+    for (;;) {
+        ssize_t n = ::pread(fd(h_), buf, sizeof buf, at);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { ok = false; break; }
+        if (n == 0) break;
+        for (ssize_t done = 0; done < n;) {
+            ssize_t w = ::write(out, buf + done, static_cast<std::size_t>(n - done));
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) { ok = false; break; }
+            done += w;
+        }
+        if (!ok) break;
+        at += n;
+    }
+    ::close(out);
+    return ok;
+}
+
 void File::close() {
     if (h_ >= 0) ::close(fd(h_));
     h_ = -1;

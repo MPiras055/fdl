@@ -18,9 +18,19 @@
 #include "fdl/engine/Transfers.hpp"
 #include "fdl/io/LaneWriter.hpp"
 #include "fdl/model/Download.hpp"
+#include "fdl/util/RateEstimator.hpp"
 #include "fdl/util/SpeedMeter.hpp"
 
 namespace fdl {
+
+// Counted over every request of a download, finished or not.
+struct TransferStats {
+    std::int64_t wireBytes = 0;  // body bytes received, including what was thrown away (split ranges, failed fragments)
+    int requests = 0;
+    int failed = 0;              // requests that ended in an error
+    int newConnections = 0;      // TCP/TLS connections opened (the rest reused one)
+    double waitSeconds = 0;      // summed time from request sent to first byte (the server's delay)
+};
 
 struct Task {
     using Clock = std::chrono::steady_clock;
@@ -63,12 +73,15 @@ struct Task {
     // ---- speed and connection count ----
     int maxConns = 8;
     SpeedMeter meter;
-    double speed = 0;
+    double speed = 0;           // raw (a few seconds' window): what the connection controller and the connection views use
+    RateEstimator shown;        // calm: what the speed and time left on screen come from
     ConnectionController ctl;
     Clock::time_point ctlStart{}, lastControl{};
     std::int64_t ctlBytes = 0;
+    // What the network did for this download, to tell where the time goes (see TransferStats).
+    TransferStats stats;
     int ctlErrors = 0;  // push-back answers (429/503, refused connections) since the last update
-    int allowedConnections() const { return std::min(ctl.target(), maxConns); }
+    int allowedConnections() const { return std::min(ctl.target(), ctl.ceiling()); }
     void resetControl(bool adaptive);
     void updateControl(Clock::time_point now);
 

@@ -106,7 +106,7 @@ throttled CDN) beats the browser's own downloader and yt-dlp `-N 16`.
 - [ ] **F14 (M→L) Native DASH** (so the yt-dlp fallback is rarely needed).
 - [ ] **F15 (L) Live HLS recording**.
 - [ ] **F18 (L) Site grabber** (mirror a folder/page of links).
-- [ ] **F19 (XL) BitTorrent / magnet** — only if people actually ask; it is a different product.
+- [x] **F19 (XL) BitTorrent / magnet** — basic support done (see T1 below).
 
 ### Not planned
 
@@ -156,12 +156,12 @@ browser allows it (to verify per browser: `downloads.setUiOptions` / `setShelfEn
 "Open fdl" jumps to the details window. ★ Fail open: if the daemon can't be reached the browser
 downloads normally.
 
-**T0 (S) Choose the torrent library.** Recommended: libtorrent-rasterbar (BSD, what qBittorrent
+**T0 (done, 25 November 2026) Choose the torrent library.** libtorrent-rasterbar 2.0 (installed from `rb_libtorrent-devel`). Original note: Recommended: libtorrent-rasterbar (BSD, what qBittorrent
 uses; Fedora `rb_libtorrent-devel`). It is not installed here and there is no sudo, so either
 install it, or fetch it with CMake (needs Boost headers, which exist). Writing our own client is
 out of the question. It runs inside the daemon, behind a `TorrentTransfer` with the same
 `Transfer` concept as HTTP/HLS, so queues, limits, the list and the extension treat it alike.
-**T1 (L)** Magnet/`.torrent` add (extension link capture for `magnet:` and `.torrent`, drag and
+**T1 (done in part, 25 November 2026: add by magnet / .torrent link / file, extension capture, pause + resume data, remove with files; still open: file picker, seeding rules, port/encryption settings, per-torrent limits)** Magnet/`.torrent` add (extension link capture for `magnet:` and `.torrent`, drag and
 drop, paste), file picker, progress/peers/ratio, seeding rules (stop at ratio/time, off by
 default), DHT/PEX/LSD, port and encryption settings, resume through libtorrent's own fast-resume.
 **T2 (M)** Per-torrent and global limits through the existing `Limiter`; share the host connection
@@ -188,6 +188,55 @@ three columns, the panel sizes itself to the connections and has an expand butto
 `tests/tools/screenshots.py` renders the window in both themes against an isolated daemon
 for review. Still open from the Prism list: mini window, drop zone, "Later" split button,
 duplicate handling, Trash, batch URL patterns, browser-integration status/repair page.
+
+**U2 (done) Calmer numbers, honest bottleneck data, fewer interruptions** (25 November 2026).
+`RateEstimator` (EMA rate, a time-left that counts down and is corrected only when the estimate
+really moves) feeds every speed and ETA on screen; windows get one progress update a second.
+Per-download counters (`TransferStats`: bytes on the wire, requests, failed, connections opened,
+average wait for the first byte) show in the Info tab and in `fdl-cli`'s summary. Stalled
+connections (30 s, was 60) now count as push-back. A media download keeps the page it was found on
+and gets fresh links from it by itself when the saved ones expire (3 refreshes without progress;
+progress resets the count). The Add dialog never changes size while the server answers; folders
+are chosen with the desktop's own dialog (portal), non-blocking. The extension popup shows title,
+thumbnail, progress and status, paints from a cache first, and opens a finished download with one
+click (file, or its folder) even when no window is open.
+**Measured (this machine, Wi-Fi 6, ~70 MiB/s ceiling):** fdl = curl on plain files; the app's speed
+= the network card within 1-5 % on HLS; per-fragment request latency is what costs HLS throughput
+(1 MiB fragments at 8 MiB/s per connection and 300 ms wait: 29 % of ideal).
+
+**U3 (done) HLS latency, calmer bars, a quieter extension** (25 November 2026).
+HLS windows may now probe up to twice the connection setting (max 32) in steps of two, judged
+every second: a step stays only if throughput rose by 4 %, a flat link spaces the probes further
+apart, push-back ends probing. On a local server with 400 ms first-byte delay and 2 MiB/s per
+connection (120 x 1 MiB fragments): 8 connections 14.0 s -> 8.8 s, 16 connections 7.6 s -> 6.1 s.
+The daemon sends progress 5 times a second but speed and time left once a second, so bars glide
+and numbers stay readable. The extension popup lost its big button (fdl takes downloads over);
+the header has three switches (take over browser downloads, smart mode, the video button on this
+site), the list is one slim bar per download: a finished one opens, one in progress opens fdl's
+window on it (`show` carries the download id), and bars glide between reports from speed. The
+in-page video button is a small round icon that opens into "Download with fdl" on hover; its x hides
+it on that site.
+
+**U4 (done) Stabilising: HLS budget, 0 % bar, YouTube, playlists, extension, dialogs** (25 November 2026).
+*64 connections:* U3's probing (up to 2x the setting) ran in each of a video's two streams, and each
+stream also got the full setting: 16 x 2 x 2. A download now has one budget (the setting) shared by
+its streams by size; probing stays, per stream. *0 % bar:* a job's size was unknown until every
+part had a size, and an HLS part only had one after its first fragment finished (or a bitrate hint
+existed). Parts now fall back to bitrate x duration, and an HLS stream with no hint takes its total
+from the lengths the first answers announce (16 MiB of 16 MiB-in-total shown from the first byte).
+*YouTube:* the browser's User-Agent/referrer are no longer handed to yt-dlp for YouTube (its API
+clients need their own; a borrowed one gets HTTP 400 / "Precondition check failed"); errors of that
+family make fdl run `yt-dlp -U` once (at most every 6 h) and retry, then once more without cookies;
+a missing JavaScript runtime (deno) is named in the error. *Playlists:* a YouTube playlist address
+(extension popup button, or `add` with handler media) lists its videos (`--flat-playlist`), a dialog
+picks videos and one quality, each becomes its own download in a folder named after the list.
+*Extension:* pause and cancel (deletes the partial file) on running downloads, a finished one
+opens the file manager with the file selected (D-Bus FileManager1; `open -R` on macOS), a toolbar
+icon that fills clockwise with the fastest download's progress (drawn on a canvas; the logo when
+idle), a playlist button on YouTube pages. *Dialogs:* shared header/button kit, visible check
+boxes, spin and combo arrows, a Playlist dialog; Options, Clean up and Download video use it.
+Not reproduced: the "request format" error itself (anonymous downloads of 3 videos worked here);
+the hardening above addresses its known causes.
 
 ## Checklist
 

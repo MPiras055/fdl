@@ -13,7 +13,10 @@
 
 #include "fdl/gui/app/Format.hpp"
 #include "fdl/service/media/Languages.hpp"
+#include "fdl/gui/ui/DialogKit.hpp"
 #include "fdl/gui/ui/FolderPicker.hpp"
+
+#include <QDialogButtonBox>
 
 namespace fdl {
 
@@ -26,14 +29,10 @@ MediaDownloadDialog::MediaDownloadDialog(const MediaInfo& info, Defaults default
     setWindowTitle(tr("Download video"));
     setMinimumWidth(520);
 
-    auto* heading = new QLabel(tr("Download video"));
-    heading->setProperty("heading", true);
-    auto* site = new QLabel(QString::fromStdString(info.extractor));
-    site->setProperty("muted", true);
-
     auto* form = new QFormLayout;
     form->setLabelAlignment(Qt::AlignLeft);
-    form->setVerticalSpacing(10);
+    form->setVerticalSpacing(12);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
 
     name_ = new QLineEdit(QString::fromStdString(d_.title.empty() ? info.title : d_.title));
     connect(name_, &QLineEdit::textEdited, this, [this] { renamed_ = true; });
@@ -98,25 +97,19 @@ MediaDownloadDialog::MediaDownloadDialog(const MediaInfo& info, Defaults default
     hint->setWordWrap(true);
     hint->setVisible(d_.smart);
 
-    auto* cancel = new QPushButton(tr("Cancel"));
-    auto* ok = new QPushButton(tr("Download"));
-    ok->setProperty("primary", true);
-    ok->setDefault(true);
-    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
-    connect(ok, &QPushButton::clicked, this, &QDialog::accept);
-    auto* buttons = new QHBoxLayout;
-    buttons->addStretch(1);
-    buttons->addWidget(cancel);
-    buttons->addWidget(ok);
+    auto* buttons = new QDialogButtonBox;
+    auto* ok = buttons->addButton(tr("Download"), QDialogButtonBox::AcceptRole);
+    ok->setIcon(icon(Icon::Download, true));
+    buttons->addButton(QDialogButtonBox::Cancel);
+    stylePrimary(buttons, ok);
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
-    auto* lay = new QVBoxLayout(this);
-    lay->setContentsMargins(22, 20, 22, 18);
-    lay->setSpacing(10);
-    lay->addWidget(heading);
-    lay->addWidget(site);
+    auto* lay = dialogLayout(this);
+    lay->addWidget(dialogHeader(Icon::Film, tr("Download video"), QString::fromStdString(info.extractor)));
     lay->addLayout(form);
     lay->addWidget(hint);
-    lay->addLayout(buttons);
+    lay->addWidget(buttons);
 }
 
 void MediaDownloadDialog::updateDir() {

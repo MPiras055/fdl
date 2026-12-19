@@ -14,6 +14,7 @@
 #include "fdl/service/Service.hpp"
 #include "fdl/service/media/Cookies.hpp"
 #include "fdl/service/media/YtdlpJob.hpp"
+#include "fdl/service/platform/BundledTools.hpp"
 #include "fdl/service/platform/QuitOnSignal.hpp"
 
 int main(int argc, char** argv) {
@@ -22,7 +23,8 @@ int main(int argc, char** argv) {
 #endif
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("fdl"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    fdl::platform::addBundledToolsToPath();
+    QCoreApplication::setApplicationVersion(QStringLiteral(FDL_VERSION));
 
     // One daemon per user. Checked before anything is opened: a second engine on the same
     // database would resume the same downloads again.

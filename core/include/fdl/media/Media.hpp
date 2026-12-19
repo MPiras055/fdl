@@ -47,6 +47,18 @@ struct MediaInfo {
 
 std::optional<MediaInfo> parseYtdlpJson(const std::string& text, std::string* error = nullptr);
 
+// One video of a playlist, as `--flat-playlist` lists it (nothing resolved yet).
+struct PlaylistEntry {
+    std::string id, title, url, thumbnail;
+    double duration = 0;  // seconds, 0 = unknown
+    bool available = true;  // private/deleted entries are listed but can't be downloaded
+};
+struct PlaylistInfo {
+    std::string title;
+    std::vector<PlaylistEntry> entries;
+};
+std::optional<PlaylistInfo> parsePlaylistJson(const std::string& text, std::string* error = nullptr);
+
 // One entry of the quality menu. Ids: "best", "v<height>-mp4", "v<height>-webm", "a-mp3", "a-m4a".
 struct MediaOption {
     std::string id, label;
