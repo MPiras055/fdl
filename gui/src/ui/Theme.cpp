@@ -263,9 +263,15 @@ bool wantDark(QApplication& app, const QString& mode, bool nativeDark) {
         bool dark = gnomeDark(&known);
         if (known) return dark;
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     app.styleHints()->unsetColorScheme();  // forget our own override: ask the desktop
+#endif
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     auto scheme = app.styleHints()->colorScheme();
     if (scheme != Qt::ColorScheme::Unknown) return scheme == Qt::ColorScheme::Dark;
+#else
+    (void)app;  // Qt before 6.5 cannot say what the desktop prefers
+#endif
     bool dark = gnomeDark(&known);  // Qt has no platform theme to ask here
     return known ? dark : nativeDark;
 }
@@ -276,7 +282,9 @@ void apply(QApplication& app, const QString& mode, const QString& accent, bool n
     busy = true;
     bool dark = wantDark(app, mode, nativeDark);
     // Native dialogs (file chooser...) follow along.
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     app.styleHints()->setColorScheme(dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+#endif
     g_tokens = makeTokens(dark, accent);
     const Tokens& c = g_tokens;
     QPalette p;

@@ -37,7 +37,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-${{ runner.os }}-v1
       - uses: jurplel/install-qt-action@v4
         with:
           version: 6.7.*
@@ -48,9 +48,12 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet x64-windows `
+            "curl[ssl]" openssl sqlite3 "libarchive[bzip2,lzma,zstd]" nlohmann-json catch2
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
-            -DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON
+            -DVCPKG_MANIFEST_MODE=OFF -DVCPKG_TARGET_TRIPLET=x64-windows
           cmake --build build
       - name: Unit tests
         run: ctest --test-dir build -R unit --output-on-failure
