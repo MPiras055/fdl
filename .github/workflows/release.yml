@@ -169,9 +169,9 @@ jobs:
           case "$v" in *-*) flags="--prerelease" ;; esac
           cat > notes.md <<NOTES
           ## Install
-          - **Windows:** run \`fdl-$v-windows-x64-setup.exe\` (no administrator rights needed). It installs fdl, downloads yt-dlp and ffmpeg and connects Chrome, Edge, Brave, Firefox and other browsers. \`...-portable.zip\` needs no installer.
+          - **Windows:** run \`fdl-$v-windows-x64-setup.exe\` (no administrator rights needed). It installs fdl, downloads yt-dlp and ffmpeg and prepares Chrome, Edge, Brave, Firefox and other browsers for the extension. It is not code-signed, so Windows may warn about an unknown publisher. No torrent support on Windows yet. \`...-portable.zip\` needs no installer.
           - **Linux:** \`tar xzf fdl-$v-linux-x86_64.tar.gz && ./fdl-$v-linux-x86_64/install.sh\` (installs libraries and yt-dlp when you agree).
-          - **Browser extension:** the installers set it up; files for manual installs are attached (\`fdl-extension-*\`).
+          - **Browser extension:** not in the browser stores yet, so load it by hand: the installer puts it in an \`extension\` folder and shows the steps (in Chrome: Extensions > Developer mode > Load unpacked).
           - fdl updates itself from these releases (Options > Check for updates). Files are listed in \`SHA256SUMS\`, signed in \`SHA256SUMS.sig\`.
           NOTES
           gh release create "$GITHUB_REF_NAME" artifacts/* $flags --title "fdl $v" --notes-file notes.md --generate-notes
