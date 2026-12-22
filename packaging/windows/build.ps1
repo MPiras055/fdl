@@ -12,6 +12,10 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path "$PSScriptRoot\..\.."
 $version = (Get-Content "$root\VERSION" -TotalCount 1).Trim()
+# Absolute: iscc resolves relative paths against the .iss file, not the current folder.
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+$OutDir = (Resolve-Path $OutDir).Path
+$BuildDir = (Resolve-Path $BuildDir).Path
 $stage = Join-Path $OutDir "stage"
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path "$stage\bin", "$stage\extension" | Out-Null

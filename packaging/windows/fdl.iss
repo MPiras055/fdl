@@ -76,6 +76,8 @@ Root: HKCU; Subkey: "Software\Classes\magnet"; ValueType: string; ValueName: "UR
 Root: HKCU; Subkey: "Software\Classes\magnet\shell\open\command"; ValueType: string; ValueData: """{app}\fdl-gui.exe"" ""%1"""
 
 [Run]
+; After a silent update (the in-app updater) fdl comes back by itself, in the tray.
+Filename: "{app}\fdl-gui.exe"; Parameters: "--tray"; Flags: nowait; Check: WizardSilent
 Filename: "{app}\fdl-gui.exe"; Description: "Start fdl"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\extension\INSTALL.html"; Description: "Show how to add the extension to my browser"; Flags: shellexec nowait postinstall skipifsilent; Check: FileExists(ExpandConstant('{app}\extension\INSTALL.html'))
 
@@ -92,10 +94,8 @@ const
 // ---- small helpers ------------------------------------------------------------------------
 
 function ToolPresent(const ExeName: string): Boolean;
-var
-  Dummy: string;
 begin
-  Result := FileExists(ExpandConstant('{app}\tools\') + ExeName) or (SearchPath(ExeName, '', '', Dummy) <> '');
+  Result := FileExists(ExpandConstant('{app}\tools\') + ExeName) or (FileSearch(ExeName, GetEnv('PATH')) <> '');
 end;
 
 // The hex checksum listed for FileName in a "<hash> *<name>" file (sha256sum format), or ''.

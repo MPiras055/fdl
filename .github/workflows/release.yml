@@ -7,6 +7,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:  # a dry run: builds every file (see the run's artifacts), publishes nothing
 
 permissions:
   contents: write
@@ -25,7 +26,7 @@ jobs:
       - id: v
         run: |
           version="$(head -n1 VERSION | tr -d '[:space:]')"
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match the VERSION file (v$version)"; exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -57,7 +58,7 @@ jobs:
         with: { name: linux, path: dist/*.tar.gz, if-no-files-found: error }
 
   windows:
-    needs: check
+    needs: [check, extension]  # the installer carries the signed Firefox add-on
     runs-on: windows-2022
     env:
       VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\vcpkg-cache,readwrite
@@ -90,9 +91,13 @@ jobs:
           cmake --build build
       - name: Unit tests
         run: ctest --test-dir build -R unit --output-on-failure
+      - uses: actions/download-artifact@v4
+        with: { name: extension, path: ext }
       - name: Installer
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Get-ChildItem ext -Filter "*-firefox.xpi" | Select-Object -First 1 | Copy-Item -Destination dist\fdl.xpi
           $env:PATH += ";C:\Program Files (x86)\Inno Setup 6"
           powershell -File packaging\windows\build.ps1 -BuildDir build -OutDir dist
       - uses: actions/cache/save@v4
@@ -139,6 +144,7 @@ jobs:
 
   publish:
     needs: [check, linux, windows, extension]
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
