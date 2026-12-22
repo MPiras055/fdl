@@ -100,6 +100,10 @@ jobs:
           Get-ChildItem ext -Filter "*-firefox.xpi" | Select-Object -First 1 | Copy-Item -Destination dist\fdl.xpi
           $env:PATH += ";C:\Program Files (x86)\Inno Setup 6"
           powershell -File packaging\windows\build.ps1 -BuildDir build -OutDir dist
+          if ($LASTEXITCODE -ne 0) { throw "packaging failed" }
+      - name: Install, update and uninstall it for real
+        shell: pwsh
+        run: packaging\windows\smoke-test.ps1 -Setup (Get-ChildItem dist\*-setup.exe).FullName
       - uses: actions/cache/save@v4
         if: always()
         with:

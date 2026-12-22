@@ -134,7 +134,8 @@ end;
 
 procedure FetchTools;
 var
-  Sums, Want, Zip, Tools, Tmp: string;
+  Want, Zip, Tools, Tmp: string;
+  Sums: AnsiString;  // what LoadStringFromFile fills
   Code: Integer;
 begin
   Tools := ExpandConstant('{app}\tools');
@@ -154,7 +155,7 @@ begin
     // The publisher's checksum file is a single hash, not a list.
     if TryDownload(FfmpegUrl + '.sha256', 'ffmpeg.sha256', '') then begin
       LoadStringFromFile(Tmp + '\ffmpeg.sha256', Sums);
-      Want := Lowercase(Trim(Copy(Trim(Sums), 1, 64)));
+      Want := Lowercase(Copy(Trim(String(Sums)), 1, 64));
       Zip := 'ffmpeg.zip';
       if (Length(Want) = 64) and TryDownload(FfmpegUrl, Zip, Want) then begin
         // tar.exe ships with Windows 10 (1803) and later and reads zip files.
@@ -262,9 +263,26 @@ end;
 
 // ---- install steps ------------------------------------------------------------------------
 
+// fdl's own programs hold their files open: the daemon and the browser host have no window that
+// Windows could ask to close. The updater's daemon is already quitting (it gets a moment to save);
+// unfinished downloads resume from disk, and the extension reconnects to the new host by itself.
+procedure StopFdl;
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM fdl-gui.exe /IM fdl-host.exe /IM fdl-daemon.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';   // (downloads happen after the files are in place: see CurStepChanged)
+  if WizardSilent then Sleep(3000);
+  StopFdl;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then StopFdl;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

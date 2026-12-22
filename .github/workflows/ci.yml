@@ -62,3 +62,21 @@ jobs:
         with:
           path: vcpkg-cache
           key: vcpkg-${{ runner.os }}-v1
+
+  # Compiles the installer script against empty stand-ins: its mistakes show up in a minute, not
+  # after a whole Windows build at release time.
+  installer-script:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          $env:PATH += ";C:\Program Files (x86)\Inno Setup 6"
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup --no-progress -y }
+          $stage = "$PWD\stub"
+          New-Item -ItemType Directory -Force "$stage\bin", "$stage\extension" | Out-Null
+          "x" | Set-Content "$stage\bin\fdl-gui.exe"
+          "x" | Set-Content "$stage\extension\manifest.json"
+          Copy-Item packaging\com.fdl.host.*.json.in, packaging\extension-stores.txt, VERSION, LICENSE $stage
+          iscc /DAppVersion=0.0.0 "/DStageDir=$stage" "/DOutDir=$PWD\stub-out" packaging\windows\fdl.iss
+          if ($LASTEXITCODE -ne 0) { throw "fdl.iss does not compile" }
