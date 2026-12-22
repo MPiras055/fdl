@@ -136,6 +136,7 @@ procedure FetchTools;
 var
   Want, Zip, Tools, Tmp: string;
   Sums: AnsiString;  // what LoadStringFromFile fills
+  Find: TFindRec;
   Code: Integer;
 begin
   Tools := ExpandConstant('{app}\tools');
@@ -146,7 +147,7 @@ begin
     if TryDownload(YtDlpBase + 'SHA2-256SUMS', 'ytdlp-sums.txt', '') then begin
       Want := ChecksumFrom(Tmp + '\ytdlp-sums.txt', 'yt-dlp.exe');
       if (Want <> '') and TryDownload(YtDlpBase + 'yt-dlp.exe', 'yt-dlp.exe', Want) then
-        FileCopy(Tmp + '\yt-dlp.exe', Tools + '\yt-dlp.exe', False)
+        CopyFile(Tmp + '\yt-dlp.exe', Tools + '\yt-dlp.exe', False)
       else Log('yt-dlp: no checksum or download failed');
     end;
   end;
@@ -160,8 +161,20 @@ begin
       if (Length(Want) = 64) and TryDownload(FfmpegUrl, Zip, Want) then begin
         // tar.exe ships with Windows 10 (1803) and later and reads zip files.
         if Exec(ExpandConstant('{sys}\tar.exe'), '-xf "' + Tmp + '\' + Zip + '" -C "' + Tmp + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then begin
-          Exec(ExpandConstant('{cmd}'), '/C copy /Y "' + Tmp + '\ffmpeg-*\bin\ffmpeg.exe" "' + Tools + '" && copy /Y "' + Tmp + '\ffmpeg-*\bin\ffprobe.exe" "' + Tools + '"',
-               '', SW_HIDE, ewWaitUntilTerminated, Code);
+          // The zip holds one folder named after the version: ffmpeg-<version>-essentials_build\bin
+          if FindFirst(Tmp + '\ffmpeg-*', Find) then begin
+            try
+              repeat
+                if FileExists(Tmp + '\' + Find.Name + '\bin\ffmpeg.exe') then begin
+                  CopyFile(Tmp + '\' + Find.Name + '\bin\ffmpeg.exe', Tools + '\ffmpeg.exe', False);
+                  CopyFile(Tmp + '\' + Find.Name + '\bin\ffprobe.exe', Tools + '\ffprobe.exe', False);
+                end;
+              until not FindNext(Find);
+            finally
+              FindClose(Find);
+            end;
+          end;
+          if not FileExists(Tools + '\ffmpeg.exe') then Log('ffmpeg: missing from its zip');
         end else Log('ffmpeg: could not unpack');
       end else Log('ffmpeg: no checksum or download failed');
     end;
@@ -252,7 +265,7 @@ begin
         if ((Find.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and (Find.Name <> '.') and (Find.Name <> '..') then begin
           Dir := Profiles + '\' + Find.Name + '\extensions';
           ForceDirectories(Dir);
-          FileCopy(Xpi, Dir + '\fdl@fdl.local.xpi', False);
+          CopyFile(Xpi, Dir + '\fdl@fdl.local.xpi', False);
         end;
       until not FindNext(Find);
     finally
