@@ -1,0 +1,52 @@
+{
+  "manifest_version": 3,
+  "name": "fdl integration",
+  "version": "0.5.0",
+  "description": "Send browser downloads, links and detected media to the fdl download manager.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1zESUqKgCxkvYLWd6zPtBc2xv4mH5Q6xAUTu6Yju7coeFD6w0igq8FyiYY9hUD8J0ihf3TmzfCIdiWp+3UcVa+1gjvo2lDtmZhLnZDD6L8T4I0HcvgnMtSwUBmgenpQy75+orzWzxMmSjT7okaHSxdDWwmnfcUeLQyeTmvbH27PYU8FEG2qlY8K28mTd9zzXQwhmrR8r6keHMC1FZfTrRq5iztFj60r7bAjcGmmAkvEuXzK1mDVMhlGi2iUMdLuop+07OJa1eSpaZrJxgdHI1x+cqVYJCX9MsAPbEliPHGApLfeKBmwGmA6VN62vc0aTgcjTGwteXFMEpJOP90CEGwIDAQAB",
+  "permissions": [
+    "downloads",
+    "downloads.ui",
+    "contextMenus",
+    "nativeMessaging",
+    "cookies",
+    "webRequest",
+    "storage",
+    "tabs",
+    "alarms",
+    "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "action": {
+    "default_title": "fdl",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "meta.js",
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true,
+      "match_about_blank": true
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "fdl@fdl.local",
+      "strict_min_version": "121.0"
+    }
+  }
+}

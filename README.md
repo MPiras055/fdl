@@ -150,3 +150,7 @@ Video files are named from the page: the content script reads the show/season/ep
 title from the page's structured data, meta tags and headings ("Show - S02E05 - Episode name"),
 not yt-dlp's numeric id. The theme follows the desktop (also GNOME's dark switch) or can be set
 under Options.
+
+## License
+
+fdl is free software under the [GNU General Public License, version 3](LICENSE).

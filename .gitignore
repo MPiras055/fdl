@@ -8,4 +8,6 @@ FlameGraph
 graphify-out
 .clang*
 *.json
+!extension/manifest.json
+!vcpkg.json
 

@@ -54,6 +54,7 @@ Source: "{#StageDir}\extension\*"; DestDir: "{app}\extension"; Flags: ignorevers
 Source: "{#StageDir}\com.fdl.host.chrome.json.in"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\com.fdl.host.firefox.json.in"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\extension-stores.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#StageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#StageDir}\VERSION"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]

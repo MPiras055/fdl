@@ -1,0 +1,43 @@
+{
+  "name": "fdl",
+  "version-string": "0.1.0",
+  "dependencies": [
+    {
+      "name": "curl",
+      "features": [
+        "ssl"
+      ]
+    },
+    "openssl",
+    "sqlite3",
+    {
+      "name": "libarchive",
+      "features": [
+        "bzip2",
+        "lzma",
+        "zstd"
+      ]
+    },
+    "nlohmann-json",
+    "catch2"
+  ],
+  "default-features": [
+    "qt"
+  ],
+  "features": {
+    "qt": {
+      "description": "Qt 6 for the window, the daemon and the browser host (CI uses a prebuilt Qt instead and turns this off)",
+      "dependencies": [
+        {
+          "name": "qtbase",
+          "default-features": false,
+          "features": [
+            "widgets",
+            "network",
+            "gui"
+          ]
+        }
+      ]
+    }
+  }
+}

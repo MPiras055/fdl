@@ -42,6 +42,6 @@ if (Test-Path "$root\LICENSE") { Copy-Item "$root\LICENSE" $stage }
 # 4) the installer and the portable zip
 & iscc "/DAppVersion=$version" "/DStageDir=$stage" "/DOutDir=$OutDir" "$root\packaging\windows\fdl.iss"
 if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
-Compress-Archive -Path "$stage\bin\*", "$stage\extension" -DestinationPath "$OutDir\fdl-$version-windows-x64-portable.zip" -Force
+Compress-Archive -Path "$stage\bin\*", "$stage\extension", "$stage\LICENSE" -DestinationPath "$OutDir\fdl-$version-windows-x64-portable.zip" -Force
 Remove-Item -Recurse -Force $stage
 Get-ChildItem $OutDir | Format-Table Name, Length
