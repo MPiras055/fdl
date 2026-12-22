@@ -71,10 +71,8 @@ Root: HKCU; Subkey: "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\c
 Root: HKCU; Subkey: "Software\Vivaldi\NativeMessagingHosts\com.fdl.host"; ValueType: string; ValueData: "{app}\host-chrome.json"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Mozilla\NativeMessagingHosts\com.fdl.host"; ValueType: string; ValueData: "{app}\host-firefox.json"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "fdl"; ValueData: """{app}\fdl-gui.exe"" --tray"; Flags: uninsdeletevalue; Tasks: startup
-; magnet: links and .torrent files open in fdl
-Root: HKCU; Subkey: "Software\Classes\magnet"; ValueType: string; ValueData: "URL:magnet"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\magnet"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
-Root: HKCU; Subkey: "Software\Classes\magnet\shell\open\command"; ValueType: string; ValueData: """{app}\fdl-gui.exe"" ""%1"""
+; No magnet: handler: this build has no BitTorrent support, and claiming the links would take them
+; away from a torrent client that works.
 
 [Run]
 ; After a silent update (the in-app updater) fdl comes back by itself, in the tray.

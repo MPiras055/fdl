@@ -1,9 +1,8 @@
 # Releasing fdl, and how installed copies update themselves
 
-Status (19 December 2026): everything below is written; the **Linux** side is tested here
-(updater end-to-end test, tarball install, signing round trip). The **Windows** installer, the
-GitHub workflows and the Windows build have **never run** — there is no Windows machine or
-CI run behind them yet. Section 7 lists what to check first.
+Status (22 December 2026): CI builds and tests Linux and Windows. The release workflow also installs
+the Windows setup on a real Windows machine, updates over a running copy and uninstalls it. Section 7
+lists what is still unproven.
 
 ## 1. What a release contains
 
@@ -27,7 +26,7 @@ version lives) makes `.github/workflows/release.yml` build and attach:
 1. **Signing key** (the updater refuses to install anything not signed with it):
    `packaging/release/gen-signing-key.sh ~/keys` → commit `packaging/update-pubkey.txt`
    (public, compiled into fdl) and `gh secret set FDL_UPDATE_SIGNING_KEY < ~/keys/fdl-release-key.pem`.
-   Lose the private key and installed copies can never update again: back it up. Without a key
+   The repository must be public: installed copies ask GitHub without an account. Lose the private key and installed copies can never update again: back it up. Without a key
    in the repository fdl still *announces* releases but only opens the download page.
 2. **Firefox signing** (optional): AMO API credentials as secrets `AMO_JWT_ISSUER` and
    `AMO_JWT_SECRET` (addons.mozilla.org → Developer Hub → API keys). Release Firefox only loads signed add-ons.
@@ -36,7 +35,7 @@ version lives) makes `.github/workflows/release.yml` build and attach:
    then put the ids in `packaging/extension-stores.txt`. The installers then tell the browsers
    to install from the store and the native host accepts those ids. Chrome and Edge do **not**
    install extensions from anywhere else on ordinary (unmanaged) computers; this is a browser rule.
-4. **A LICENSE file** (none exists yet; it is copied into the packages when present).
+4. **Licence:** GPL-3.0 (`LICENSE`, copied into the packages).
 5. **Windows code signing** (optional but recommended): an unsigned installer shows SmartScreen's
    "unknown publisher" warning. Sign `setup.exe` in the workflow when you have a certificate
    (or Azure Trusted Signing); nothing in the updater depends on it, its own check is the Ed25519 one.
@@ -50,6 +49,9 @@ git tag v1.2.3 && git push origin main v1.2.3
 The workflow fails at once if the tag and `VERSION` disagree. A tag with a dash (`v1.3.0-rc.1`) is
 published as a pre-release, which the updater ignores (it asks GitHub for the *latest* release).
 
+**Dry run:** `gh workflow run release.yml` builds and tests every file without publishing (they are attached to the
+run). Do this before tagging.
+
 ## 4. How the updater works
 
 * **When:** 45 s after the daemon starts, at most once a day (setting "Check for new versions…",
@@ -58,7 +60,7 @@ published as a pre-release, which the updater ignores (it asks GitHub for the *l
   installer's SHA-256 must be the one in the signed list. A hijacked download, a swapped asset or
   a tampered list is refused (tested: wrong key, edited list, modified file, no key).
 * **Windows:** runs the downloaded `setup.exe` silently (`/VERYSILENT /CLOSEAPPLICATIONS
-  /RESTARTAPPLICATIONS`); it closes the running fdl, replaces the files and starts fdl again. Per-user
+  /RESTARTAPPLICATIONS`); it stops the running fdl, replaces the files and starts fdl again in the tray. Per-user
   install location, so no UAC prompt.
 * **Linux:** unpacks the tarball and runs its `install.sh --update --prefix <where fdl is>`,
   which renames new binaries over the old ones (running copies are unaffected). The window then asks to restart.
@@ -79,33 +81,31 @@ published as a pre-release, which the updater ignores (it asks GitHub for the *l
 | ffmpeg | downloaded to `tools\` (gyan.dev essentials, checked against its published SHA-256) | package manager |
 | Browser host | HKCU keys for Chrome, Chromium, Edge, Brave, Vivaldi, Firefox | manifests in each installed browser's config folder, Flatpak browsers via a wrapper |
 | Extension | store install if ids are known; signed Firefox add-on into each profile; otherwise a guide page (`INSTALL.html`) | store install through each browser's `External Extensions` folder if ids are known; otherwise the folder to load by hand |
-| Other | `magnet:` handler, optional start at sign-in, uninstaller removes registry keys | `.desktop` entry (magnet, .torrent) |
+| Other | optional start at sign-in, uninstaller removes registry keys | `.desktop` entry (magnet, .torrent) |
 
 Opera and any browser not listed read the host from the Chrome location or need their own key: add a line
 to the `[Registry]` section of `packaging/windows/fdl.iss` (Linux: `chrome_dirs` in `install.sh`).
 
 ## 6. Decisions that are yours
 
-* The licence; whether to publish to the Chrome Web Store / Edge Add-ons / AMO (needs accounts, and a
+* Whether to publish to the Chrome Web Store / Edge Add-ons / AMO (needs accounts, and a
   one-time developer fee for Chrome); a Windows signing certificate; whether a macOS build is wanted
   (not built: needs a Mac runner, signing and notarisation — see `docs/SHIPPING.md`).
 * Binary compatibility on Linux: the tarball is built on Ubuntu 24.04 and links the system's Qt 6, so it
   needs a distribution at least that recent. A Flatpak or AppImage would remove that limit.
 
-## 7. What is verified, and what to check first
+## 7. What is verified, and what is not
 
-Verified here: version plumbing; Ed25519 verification against signatures made by the `openssl`
-command line (the form the workflow produces); the updater against a local stand-in for GitHub
-(`tests/update/updater_e2e.cpp`: up to date, no release, odd answers, manual cases, every refusal, the
-good path); tarball creation and a release-style install into a clean home, with marker, manifests, store
-extension files and a re-run as `--update`; syntax of both workflow files.
+Verified on every release run: the Linux `ctest` suite; the Windows unit tests; and on a Windows Server
+2022 runner (`packaging/windows/smoke-test.ps1`): silent install, yt-dlp and ffmpeg downloads, host
+registration for six browsers, a native-messaging round trip, daemon and window start, install over a
+running copy, uninstall without leftovers. The updater's logic is tested against a local stand-in for
+GitHub (`tests/update/updater_e2e.cpp`), including every refusal.
 
-Not verified — first things to look at on the first CI run:
-1. The Windows build (vcpkg manifest, `LibArchive`/curl packages, `windeployqt`, `/ENTRY:mainCRTStartup`,
-   the new `Notify.cpp`).
-2. `iscc` compiling `fdl.iss` (the Pascal `[Code]` section was written without a compiler).
-3. The installer on a clean Windows 11 VM: registry keys, `tools\` downloads, uninstall leaves nothing behind.
-4. An update from release N to N+1 on both systems, run against a real GitHub release (use a pre-release
-   tag in a scratch repository and point `-DFDL_UPDATE_REPO` at it).
-5. Whether Chrome honours the per-user `Software\Google\Chrome\Extensions\<id>` registry key and Linux
-   `External Extensions` folder for a store extension on your Chrome version (documented behaviour, not tried).
+Not verified:
+1. A real update from one published release to the next, started from inside fdl, on either system.
+2. The extension talking to fdl from a real browser on Windows, and actual downloads there (the
+   integration tests run on Linux only).
+3. Installing the extension from a store (needs the listings), and the Firefox add-on once signed.
+4. Windows 10/11 desktops: SmartScreen, antivirus, notifications.
+5. BitTorrent on Windows: not included in that build (magnet links are refused with a message).
